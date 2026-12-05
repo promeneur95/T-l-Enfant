@@ -136,7 +136,7 @@ class SmsReceiver : BroadcastReceiver() {
             return
         }
         // Commande d'un parent (#position, #sonne) : traitée sans rien afficher à l'enfant
-        if (SmsCommands.handle(context, sender, body)) return
+        if (try { SmsCommands.handle(context, sender, body) } catch (_: Exception) { false }) return
         SmsStore.insert(context, sender, body, incoming = true, sentAt = msgs[0].timestampMillis)
         SmsStore.alert(context)
         SmsStore.changed(context)

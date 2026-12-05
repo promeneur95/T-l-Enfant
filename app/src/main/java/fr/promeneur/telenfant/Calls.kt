@@ -154,13 +154,15 @@ class CallService : InCallService() {
         call.unregisterCallback(cb)
         val tracked = CallManager.calls.remove(call)
         val wasAnswered = answered.remove(call)
-        if (tracked && call.details.callDirection == Call.Details.DIRECTION_INCOMING) {
-            val number = call.details.handle?.schemeSpecificPart
-            val refused = call.details.disconnectCause?.code == DisconnectCause.REJECTED
-            if (wasAnswered) Store.clearMissed(this, number)
-            // Ni décroché ni refusé par l'enfant : appel manqué, affiché sur l'accueil
-            else if (!refused && Store.addMissed(this, number)) SmsStore.changed(this)
-        }
+        try {
+            if (tracked && call.details.callDirection == Call.Details.DIRECTION_INCOMING) {
+                val number = call.details.handle?.schemeSpecificPart
+                val refused = call.details.disconnectCause?.code == DisconnectCause.REJECTED
+                if (wasAnswered) Store.clearMissed(this, number)
+                // Ni décroché ni refusé par l'enfant : appel manqué, affiché sur l'accueil
+                else if (!refused && Store.addMissed(this, number)) SmsStore.changed(this)
+            }
+        } catch (_: Exception) {}
         updateRinging()
         CallManager.notifyChanged()
     }
