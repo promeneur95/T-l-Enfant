@@ -315,7 +315,7 @@ class ParentControlActivity : Activity() {
                 Thread {
                     val url = Tracker.uploadFile(code(), bytes)
                     runOnUiThread {
-                        if (url == null) toast("❌ Envoi du fichier impossible")
+                        if (url == null) toast("❌ Envoi du fichier impossible : ${Tracker.lastError.ifBlank { "connexion ?" }}")
                         else send(JSONObject().put("cmd", "ringtone").put("url", url).put("name", name).put("set", setNow.isChecked))
                     }
                 }.start()

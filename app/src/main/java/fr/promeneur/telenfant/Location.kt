@@ -197,9 +197,22 @@ object Tracker {
             setFixedLengthStreamingMode(data.size + 28)
         }
         conn.outputStream.use { it.write(encryptBytes(code, data)) }
-        val resp = conn.inputStream.bufferedReader().use { it.readText() }
-        JSONObject(resp).optJSONObject("attachment")?.optString("url")?.takeIf { it.isNotEmpty() }
-    } catch (_: Exception) { null }
+        val rc = conn.responseCode
+        lastError = when {
+            rc in 200..299 -> ""
+            rc == 429 -> "serveur saturé (limite quotidienne, HTTP 429)"
+            rc == 413 -> "fichier refusé par le serveur (trop gros, HTTP 413)"
+            else -> "réponse du serveur HTTP $rc"
+        }
+        if (rc !in 200..299) null else {
+            val resp = conn.inputStream.bufferedReader().use { it.readText() }
+            JSONObject(resp).optJSONObject("attachment")?.optString("url")?.takeIf { it.isNotEmpty() }
+        }
+    } catch (e: java.net.UnknownHostException) {
+        lastError = "pas d'internet ou serveur introuvable"; null
+    } catch (e: Exception) {
+        lastError = e.javaClass.simpleName + (e.message?.let { " : $it" } ?: ""); null
+    }
 
     fun downloadFile(code: String, url: String): ByteArray {
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
@@ -226,7 +239,7 @@ object Tracker {
         val ok = rc in 200..299
         lastError = when {
             ok -> ""
-            rc == 429 -> "serveur saturé (trop de messages, HTTP 429)"
+            rc == 429 -> "serveur saturé (limite quotidienne, HTTP 429)"
             else -> "réponse du serveur HTTP $rc"
         }
         conn.disconnect()
