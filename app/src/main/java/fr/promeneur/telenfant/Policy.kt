@@ -66,7 +66,7 @@ object Policy {
         }
 
         // Kiosque : seule notre appli peut tourner
-        safe("locktask") { d.setLockTaskPackages(a, (listOf(pkg) + mediaPackages(c) + Store.allowedApps(c)).distinct().toTypedArray()) }
+        safe("locktask") { d.setLockTaskPackages(a, kioskPackages(c)) }
         safe("locktask features") {
             d.setLockTaskFeatures(
                 a,
@@ -94,6 +94,20 @@ object Policy {
         // Appli téléphone et SMS par défaut
         if (Build.VERSION.SDK_INT >= 34) safe("dialer") { d.setDefaultDialerApplication(pkg) }
         safe("sms") { d.setDefaultSmsApplication(a, pkg) }
+    }
+
+    /** Applis ouvertes exceptionnellement par le parent (Réglages, Play Store…) pendant la pause du kiosque. */
+    var kioskExtras: List<String> = emptyList()
+        private set
+
+    private fun kioskPackages(c: Context) =
+        (listOf(c.packageName) + mediaPackages(c) + Store.allowedApps(c) + kioskExtras).distinct().toTypedArray()
+
+    /** Si le kiosque n'a pas pu être levé, ces applis y sont admises le temps de la pause (liste vide : retour à la normale). */
+    fun allowInKiosk(c: Context, extras: List<String>) {
+        kioskExtras = extras
+        if (!isOwner(c)) return
+        safe("locktask") { dpm(c).setLockTaskPackages(admin(c), kioskPackages(c)) }
     }
 
     /** Appareil photo et sélecteur de photos du système, autorisés dans le kiosque pour l'envoi de photos. */

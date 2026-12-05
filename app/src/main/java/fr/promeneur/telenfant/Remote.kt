@@ -7,6 +7,7 @@ import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.RingtoneManager
+import android.media.ToneGenerator
 import android.os.Handler
 import android.os.Looper
 import org.json.JSONArray
@@ -40,9 +41,19 @@ object Remote {
             if (cmd.optString("cmd") != "zones" && System.currentTimeMillis() - cmd.optLong("t") > 2 * 3600_000L) return@forEach
             if (Store.commandSeen(c, cmd.optString("id"))) return@forEach
             when (cmd.optString("cmd")) {
-                "ring" -> Handler(Looper.getMainLooper()).post { Ringer.ring(c, 30) }
+                "ring" -> {
+                    Wake.hold(c, 40_000L)
+                    Handler(Looper.getMainLooper()).post {
+                        val ok = Ringer.ring(c, 30)
+                        // Le parent voit si la sonnerie a réellement démarré
+                        Store.setLastAction(c, (if (ok) "🔔 Sonnerie lancée à " else "⚠️ Sonnerie impossible à ") + hour())
+                        Thread { try { publishStatus(c) } catch (_: Exception) {} }.start()
+                    }
+                }
                 "locate" -> {
                     Wake.hold(c, 50_000L)
+                    Store.setLastAction(c, "📍 Localisation demandée à " + hour())
+                    statusAsked = true
                     Locator.current(c, 30_000) { loc -> Thread { Tracker.publish(c, loc, sos = false) }.start() }
                 }
                 "status" -> statusAsked = true
@@ -104,6 +115,8 @@ object Remote {
         if (changed || statusAsked) publishStatus(c)
     }
 
+    private fun hour() = java.text.SimpleDateFormat("HH:mm", java.util.Locale.FRANCE).format(java.util.Date())
+
     /** Envoie l'état complet du téléphone (contacts, applis, journal…). */
     fun publishStatus(c: Context) {
         if (!Store.trackingEnabled(c)) return
@@ -137,6 +150,7 @@ object Remote {
             .put("cam", Store.cameraEnabled(c))
             .put("rt", Ringtones.currentTitle(c))
             .put("zh", Zones.hash(Store.zones(c)))
+            .put("act", Store.lastAction(c))
             .put("contacts", contacts)
             .put("apps", apps)
             .put("journal", journal)
@@ -148,29 +162,72 @@ object Remote {
 /** Sonnerie forte pour retrouver le téléphone (même en mode vibreur). */
 object Ringer {
     private var player: MediaPlayer? = null
+    private var tone: ToneGenerator? = null
+    private val handler = Handler(Looper.getMainLooper())
 
-    fun ring(c: Context, seconds: Int) {
+    private fun firstOf(c: Context, type: Int): String? = try {
+        val rm = RingtoneManager(c).apply { setType(type) }
+        val cur = rm.cursor
+        if (cur.moveToFirst()) rm.getRingtoneUri(cur.position)?.toString() else null
+    } catch (_: Exception) { null }
+
+    private fun actual(c: Context, type: Int): String? =
+        try { RingtoneManager.getActualDefaultRingtoneUri(c, type)?.toString() } catch (_: Exception) { null }
+
+    /** Renvoie true si un son a bien démarré. À appeler sur le fil principal. */
+    fun ring(c: Context, seconds: Int): Boolean {
         stop()
         try {
             val am = c.getSystemService(AudioManager::class.java)
             am?.setStreamVolume(AudioManager.STREAM_ALARM, am.getStreamMaxVolume(AudioManager.STREAM_ALARM), 0)
-            val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
-                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
-            player = MediaPlayer().apply {
-                setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
-                setDataSource(c, uri)
-                isLooping = true
-                prepare()
-                start()
-            }
-            Hold.vibrate(c, 1500)
-            Handler(Looper.getMainLooper()).postDelayed({ stop() }, seconds * 1000L)
         } catch (_: Exception) {}
+        // Sur certains téléphones (Samsung), aucune alarme par défaut n'est définie :
+        // on essaie plusieurs sons, puis un bip généré qui ne dépend d'aucun fichier.
+        val sources = listOf(
+            actual(c, RingtoneManager.TYPE_ALARM),
+            Ringtones.current(c),
+            actual(c, RingtoneManager.TYPE_RINGTONE),
+            firstOf(c, RingtoneManager.TYPE_ALARM),
+            firstOf(c, RingtoneManager.TYPE_RINGTONE),
+            RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)?.toString(),
+            RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)?.toString(),
+        ).filterNotNull().filter { it.isNotBlank() }.distinct()
+        var started = false
+        for (src in sources) {
+            try {
+                player = MediaPlayer().apply {
+                    setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
+                    Ringtones.prepare(c, this, src)
+                    isLooping = true
+                    prepare()
+                    start()
+                }
+                started = true
+                break
+            } catch (_: Exception) {
+                try { player?.release() } catch (_: Exception) {}
+                player = null
+            }
+        }
+        if (!started) {
+            try {
+                tone = ToneGenerator(AudioManager.STREAM_ALARM, 100).also {
+                    started = it.startTone(ToneGenerator.TONE_SUP_RINGTONE, seconds * 1000)
+                }
+            } catch (_: Exception) {}
+        }
+        Hold.vibrate(c, 1500)
+        handler.postDelayed({ stop() }, seconds * 1000L)
+        return started
     }
 
     fun stop() {
-        try { player?.stop(); player?.release() } catch (_: Exception) {}
+        handler.removeCallbacksAndMessages(null)
+        try { player?.stop() } catch (_: Exception) {}
+        try { player?.release() } catch (_: Exception) {}
         player = null
+        try { tone?.stopTone(); tone?.release() } catch (_: Exception) {}
+        tone = null
     }
 }

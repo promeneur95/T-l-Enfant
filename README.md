@@ -32,6 +32,8 @@ Depuis un contact **marqué SOS uniquement** :
 - `#ecole off` / `#ecole on` : suspend ou active le mode école jusqu'au soir (`#ecole auto` revient aux horaires) ;
 - `#contact Mamie 0612345678` : ajoute un contact ; tous les contacts SOS reçoivent un SMS de confirmation.
 
+Sur le téléphone parent, **Piloter → 📖 Mémo des commandes par SMS** rappelle ces commandes et prépare le SMS d'un appui.
+
 ## SMS automatiques
 
 Avec l'option « SMS automatiques » du menu parent, les contacts marqués SOS reçoivent aussi :

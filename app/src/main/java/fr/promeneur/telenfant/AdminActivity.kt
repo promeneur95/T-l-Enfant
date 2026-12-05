@@ -236,8 +236,7 @@ class AdminActivity : Activity() {
             Updater.check(this, silent = false) { toast(it) }
         }, full())
         root.addView(Ui.button(this, "⚙️ Ouvrir les Réglages (Wi-Fi, son…) 10 min", Ui.GREY) {
-            Store.lockSuspendedUntil = System.currentTimeMillis() + 10 * 60_000L
-            startActivity(Intent(Settings.ACTION_SETTINGS))
+            openOutside(Intent(Settings.ACTION_SETTINGS))
         }, full())
         root.addView(Ui.button(this, "🛡️ Réappliquer la protection", Ui.GREY) {
             Store.lockSuspendedUntil = 0
@@ -260,8 +259,33 @@ class AdminActivity : Activity() {
     override fun onResume() {
         super.onResume()
         // Parent présent : on sort du kiosque (sélecteurs de fichiers, Réglages…). L'accueil le remet en place.
-        try { stopLockTask() } catch (_: Exception) {}
+        leaveKiosk()
         refresh()
+    }
+
+    private fun leaveKiosk() {
+        HomeActivity.unlockAll()
+        try { stopLockTask() } catch (_: Exception) {}
+    }
+
+    /** Ouvre une appli du système hors du kiosque, suspendu 10 minutes (Réglages, Play Store, compte Google). */
+    private fun openOutside(intent: Intent) {
+        Store.lockSuspendedUntil = System.currentTimeMillis() + 10 * 60_000L
+        leaveKiosk()
+        val locked = try {
+            getSystemService(android.app.ActivityManager::class.java).lockTaskModeState != android.app.ActivityManager.LOCK_TASK_MODE_NONE
+        } catch (_: Exception) { false }
+        if (locked) {
+            // Dernier recours : le kiosque reste actif, mais l'appli demandée y est admise pendant la pause
+            val pkg = intent.`package` ?: intent.resolveActivity(packageManager)?.packageName
+            Policy.allowInKiosk(this, listOfNotNull(pkg, "com.android.settings").distinct())
+        }
+        try {
+            startActivity(intent)
+            if (locked) toast("Le mode kiosque n'a pas pu être levé complètement : certains écrans peuvent rester bloqués.")
+        } catch (e: Exception) {
+            toast("Ouverture impossible : ${e.message}")
+        }
     }
 
     override fun onDestroy() {
@@ -294,12 +318,7 @@ class AdminActivity : Activity() {
                         Policy.dpm(this).clearUserRestriction(Policy.admin(this), android.os.UserManager.DISALLOW_MODIFY_ACCOUNTS)
                     } catch (_: Exception) {}
                 }
-                Store.lockSuspendedUntil = System.currentTimeMillis() + 10 * 60_000L
-                try {
-                    startActivity(Intent(Settings.ACTION_ADD_ACCOUNT).putExtra(Settings.EXTRA_ACCOUNT_TYPES, arrayOf("com.google")))
-                } catch (_: Exception) {
-                    startActivity(Intent(Settings.ACTION_SYNC_SETTINGS))
-                }
+                openOutside(Intent(Settings.ACTION_ADD_ACCOUNT).putExtra(Settings.EXTRA_ACCOUNT_TYPES, arrayOf("com.google")))
             }
             .setNegativeButton("Annuler", null)
             .show()
@@ -311,8 +330,7 @@ class AdminActivity : Activity() {
         }
         val launch = packageManager.getLaunchIntentForPackage(PLAY_STORE)
         if (launch == null) { toast("Google Play n'est pas disponible sur ce téléphone"); return }
-        Store.lockSuspendedUntil = System.currentTimeMillis() + 10 * 60_000L
-        startActivity(launch)
+        openOutside(launch)
     }
 
     /** Coupe ou rétablit le répondeur via les codes standards de renvoi d'appel (GSM). */
