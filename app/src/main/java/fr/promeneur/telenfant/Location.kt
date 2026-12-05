@@ -210,6 +210,9 @@ object Tracker {
     }
 
     /** Envoie un message chiffré sur un canal (à appeler hors du fil principal). */
+    /** Raison du dernier échec d'envoi (affichée au parent pour diagnostic). */
+    @Volatile var lastError: String = ""
+
     fun post(code: String, topic: String, json: JSONObject): Boolean = try {
         val conn = (URL("$SERVER/$topic").openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
@@ -219,10 +222,22 @@ object Tracker {
             setRequestProperty("Content-Type", "text/plain")
         }
         conn.outputStream.use { it.write(encrypt(code, json.toString()).toByteArray()) }
-        val ok = conn.responseCode in 200..299
+        val rc = conn.responseCode
+        val ok = rc in 200..299
+        lastError = when {
+            ok -> ""
+            rc == 429 -> "serveur saturé (trop de messages, HTTP 429)"
+            else -> "réponse du serveur HTTP $rc"
+        }
         conn.disconnect()
         ok
-    } catch (_: Exception) { false }
+    } catch (e: java.net.UnknownHostException) {
+        lastError = "pas d'internet ou serveur introuvable"; false
+    } catch (e: java.net.SocketTimeoutException) {
+        lastError = "délai dépassé"; false
+    } catch (e: Exception) {
+        lastError = e.javaClass.simpleName + (e.message?.let { " : $it" } ?: ""); false
+    }
 
     /** Envoie la position (à appeler hors du fil principal). */
     fun publish(c: Context, loc: Location?, sos: Boolean, kind: String = "pos") {

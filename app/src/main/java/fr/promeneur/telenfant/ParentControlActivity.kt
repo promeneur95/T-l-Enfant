@@ -74,7 +74,7 @@ class ParentControlActivity : Activity() {
         Thread {
             val ok = Remote.send(code(), cmd)
             runOnUiThread {
-                if (!quiet) toast(if (ok) "✅ Envoyé : appliqué sous une minute environ" else "❌ Envoi impossible (connexion ?)")
+                if (!quiet) toast(if (ok) "✅ Envoyé : appliqué sous une minute environ" else "❌ Envoi impossible : ${Tracker.lastError.ifBlank { "connexion ?" }}")
                 head.text = head.text.toString().substringBefore("\n⏳") + if (ok) "\n⏳ Mise à jour demandée au téléphone…" else ""
             }
         }.start()
