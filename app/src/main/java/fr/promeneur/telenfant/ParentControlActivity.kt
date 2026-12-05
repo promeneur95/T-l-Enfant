@@ -173,6 +173,7 @@ class ParentControlActivity : Activity() {
         group("Depuis un contact SOS (ou tout contact si aucun n'est coché SOS)")
         command("#position", "Position, adresse et batterie", Ui.BLUE)
         command("#sonne", "Sonnerie forte pendant 30 secondes", Ui.BLUE)
+        command("#diag", "Test de la connexion internet (4G, Wi-Fi, opérateur…)", Ui.BLUE)
         command("#etat", "Batterie, mode, internet, version", Ui.BLUE)
         command("#aide", "Rappel des commandes", Ui.BLUE)
 

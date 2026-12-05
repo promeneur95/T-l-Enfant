@@ -148,7 +148,7 @@ class SmsReceiver : BroadcastReceiver() {
  * et la réponse revient par SMS, sans internet ni appli côté parent. L'enfant ne voit pas ces échanges.
  *
  * Contacts SOS (ou tous les contacts si aucun n'est marqué SOS) :
- *   #position, #sonne, #etat, #aide
+ *   #position, #sonne, #etat, #diag, #aide
  * Contacts marqués SOS uniquement (ces commandes modifient le téléphone) :
  *   #urgent <message>, #ecole on|off|auto, #contact <nom> <numéro>
  */
@@ -157,12 +157,13 @@ object SmsCommands {
     private val RING = setOf("sonne", "sonner", "sonnerie")
     private val STATE = setOf("etat", "statut", "status", "batterie")
     private val HELP = setOf("aide", "help", "commandes")
+    private val DIAG = setOf("diag", "diagnostic", "reseau", "internet", "test")
     private val ON = setOf("on", "oui", "active", "activer", "marche")
     private val OFF = setOf("off", "non", "stop", "fin", "suspend", "suspendre", "pause", "arret")
     private val AUTO = setOf("auto", "normal", "horaires")
     private val STRICT = setOf("urgent", "ecole", "contact")
 
-    private const val HELP_TEXT = "Commandes Tel Enfant :\n#position\n#sonne\n#etat\n#urgent votre message\n" +
+    private const val HELP_TEXT = "Commandes Tel Enfant :\n#position\n#sonne\n#etat\n#diag (test internet)\n#urgent votre message\n" +
         "#ecole on / #ecole off\n#contact Nom 0612345678"
 
     class Command(val name: String, val arg: String)
@@ -184,6 +185,7 @@ object SmsCommands {
             word in RING && bare -> Command("sonne", "")
             word in STATE && bare -> Command("etat", "")
             word in HELP && bare -> Command("aide", "")
+            word in DIAG && bare -> Command("diag", "")
             word == "urgent" -> Command("urgent", arg)
             word == "ecole" -> Command("ecole", plain(arg).trim('?', '!', '.', ' '))
             word == "contact" -> Command("contact", arg)
@@ -209,6 +211,13 @@ object SmsCommands {
                 else "Impossible de faire sonner le telephone de ${name(app)} (aucun son disponible).")
             }
             "etat" -> reply(app, sender, state(app))
+            "diag" -> {
+                Wake.hold(app, 60_000L)
+                Thread {
+                    val text = try { NetDiag.report(app) } catch (e: Exception) { "Diagnostic impossible : ${e.javaClass.simpleName}" }
+                    SmsStore.send(app, sender, text, visible = false)
+                }.start()
+            }
             "aide" -> reply(app, sender, HELP_TEXT)
             "urgent" -> urgent(app, contact, sender, cmd.arg)
             "ecole" -> school(app, sender, cmd.arg)
@@ -378,5 +387,107 @@ class HeadlessSmsSendService : Service() {
         if (number != null && text != null) SmsStore.send(this, number, text)
         stopSelf(startId)
         return START_NOT_STICKY
+    }
+}
+
+
+/** Diagnostic de la connexion internet (réponse au SMS #diag), sans accents pour tenir dans les SMS. */
+object NetDiag {
+    private fun yn(b: Boolean?) = when (b) { true -> "oui"; false -> "NON"; null -> "?" }
+
+    private fun netType(t: Int) = when (t) {
+        android.telephony.TelephonyManager.NETWORK_TYPE_NR -> "5G"
+        android.telephony.TelephonyManager.NETWORK_TYPE_LTE -> "4G"
+        android.telephony.TelephonyManager.NETWORK_TYPE_HSPAP, android.telephony.TelephonyManager.NETWORK_TYPE_HSPA,
+        android.telephony.TelephonyManager.NETWORK_TYPE_HSDPA, android.telephony.TelephonyManager.NETWORK_TYPE_HSUPA,
+        android.telephony.TelephonyManager.NETWORK_TYPE_UMTS -> "3G"
+        android.telephony.TelephonyManager.NETWORK_TYPE_EDGE, android.telephony.TelephonyManager.NETWORK_TYPE_GPRS -> "2G"
+        android.telephony.TelephonyManager.NETWORK_TYPE_UNKNOWN -> "aucun"
+        else -> "type $t"
+    }
+
+    /** Essai réel : résolution DNS puis requête HTTPS, sur un réseau donné. */
+    private fun probe(net: android.net.Network?, host: String, url: String): String {
+        val t0 = System.currentTimeMillis()
+        try {
+            if (net != null) net.getAllByName(host) else java.net.InetAddress.getAllByName(host)
+        } catch (e: Exception) { return "DNS echoue" }
+        return try {
+            val u = java.net.URL(url)
+            val conn = (if (net != null) net.openConnection(u) else u.openConnection()) as java.net.HttpURLConnection
+            conn.connectTimeout = 8000
+            conn.readTimeout = 8000
+            conn.instanceFollowRedirects = false
+            val rc = conn.responseCode
+            conn.disconnect()
+            "OK (HTTP $rc, ${System.currentTimeMillis() - t0} ms)"
+        } catch (e: java.net.SocketTimeoutException) { "delai depasse"
+        } catch (e: Exception) { e.javaClass.simpleName }
+    }
+
+    fun report(c: android.content.Context): String {
+        val cm = c.getSystemService(android.net.ConnectivityManager::class.java)
+        val tm = c.getSystemService(android.telephony.TelephonyManager::class.java)
+        val sb = StringBuilder("Diagnostic internet ${Alerts.name(c)}")
+
+        // Ligne mobile
+        sb.append("\nOperateur : ").append(try { tm.networkOperatorName.ifBlank { "aucun" } } catch (_: Exception) { "?" })
+        sb.append(" (SIM ").append(try { tm.simOperatorName.ifBlank { "?" } } catch (_: Exception) { "?" }).append(")")
+        sb.append("\nReseau : ").append(try { netType(tm.dataNetworkType) } catch (_: Exception) { "?" })
+        sb.append(", signal ").append(try { "${tm.signalStrength?.level ?: "?"}/4" } catch (_: Exception) { "?" })
+        sb.append("\nItinerance : ").append(try { yn(tm.isNetworkRoaming) } catch (_: Exception) { "?" })
+        sb.append("\nDonnees mobiles activees : ").append(try { yn(tm.isDataEnabled) } catch (_: Exception) { "?" })
+        sb.append("\nEtat donnees : ").append(try {
+            when (tm.dataState) {
+                android.telephony.TelephonyManager.DATA_CONNECTED -> "connecte"
+                android.telephony.TelephonyManager.DATA_CONNECTING -> "connexion en cours"
+                android.telephony.TelephonyManager.DATA_SUSPENDED -> "SUSPENDU"
+                else -> "DECONNECTE"
+            }
+        } catch (_: Exception) { "?" })
+        sb.append("\nEconomiseur de donnees : ").append(try {
+            when (cm.restrictBackgroundStatus) {
+                android.net.ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED -> "ACTIF (appli bridee)"
+                android.net.ConnectivityManager.RESTRICT_BACKGROUND_STATUS_WHITELISTED -> "actif (appli autorisee)"
+                else -> "non"
+            }
+        } catch (_: Exception) { "?" })
+
+        // Réseaux vus par Android
+        var cell: android.net.Network? = null
+        var wifi: android.net.Network? = null
+        @Suppress("DEPRECATION")
+        val nets = try { cm.allNetworks.toList() } catch (_: Exception) { emptyList() }
+        nets.forEach { n ->
+            val caps = cm.getNetworkCapabilities(n) ?: return@forEach
+            val kind = when {
+                caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) -> { cell = n; "4G/mobile" }
+                caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) -> { wifi = n; "Wi-Fi" }
+                caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) -> "VPN"
+                else -> "autre"
+            }
+            val internet = caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            val valid = caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            val dns = try { cm.getLinkProperties(n)?.let { lp ->
+                (if (lp.isPrivateDnsActive) "DNS prive ${lp.privateDnsServerName ?: "auto"}" else "DNS ${lp.dnsServers.size}")
+            } } catch (_: Exception) { null }
+            sb.append("\n$kind : internet ${yn(internet)}, valide ${yn(valid)}").append(dns?.let { ", $it" } ?: "")
+        }
+        if (nets.isEmpty()) sb.append("\nAucun reseau internet vu par le telephone")
+        val active = try { cm.getNetworkCapabilities(cm.activeNetwork) } catch (_: Exception) { null }
+        sb.append("\nReseau utilise : ").append(when {
+            active == null -> "AUCUN"
+            active.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
+            active.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) -> "4G/mobile"
+            else -> "autre"
+        })
+
+        // Essais réels, sur la 4G en priorité
+        val target = cell ?: wifi
+        val via = if (cell != null) "4G" else if (wifi != null) "Wi-Fi" else "defaut"
+        sb.append("\nTest Google ($via) : ").append(probe(target, "www.google.com", "https://www.google.com/generate_204"))
+        sb.append("\nTest relais n8n ($via) : ").append(probe(target, "n8n.stellaris-gestion.com", "https://n8n.stellaris-gestion.com/webhook/telenfant/poll"))
+        sb.append("\nTest mises a jour ($via) : ").append(probe(target, "github.com", "https://github.com"))
+        return sb.toString()
     }
 }
