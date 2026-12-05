@@ -164,7 +164,66 @@ object Store {
     fun journal(c: Context): JSONArray = try { JSONArray(p(c).getString("journal", "[]")) } catch (e: Exception) { JSONArray() }
     fun clearJournal(c: Context) = p(c).edit().putString("journal", "[]").putInt("blocked", 0).apply()
 
+    // ---------- Appels manqués des contacts ----------
+    /** Appels manqués non encore vus : (numéro, heure), du plus ancien au plus récent. */
+    fun missed(c: Context): List<Pair<String, Long>> = try {
+        val a = JSONArray(p(c).getString("missed", "[]"))
+        (0 until a.length()).map { a.getJSONObject(it).let { o -> o.optString("n") to o.optLong("t") } }
+    } catch (e: Exception) { emptyList() }
+
+    private fun saveMissed(c: Context, list: List<Pair<String, Long>>) {
+        val a = JSONArray()
+        list.takeLast(30).forEach { a.put(JSONObject().put("n", it.first).put("t", it.second)) }
+        p(c).edit().putString("missed", a.toString()).apply()
+    }
+
+    /** Note un appel manqué (contacts enregistrés uniquement). Renvoie true s'il a été ajouté. */
+    fun addMissed(c: Context, number: String?): Boolean {
+        if (find(c, number) == null) return false
+        val now = System.currentTimeMillis()
+        val list = missed(c)
+        // Le même appel peut être signalé deux fois (filtrage puis interface d'appel)
+        if (list.any { key(it.first) == key(number) && now - it.second < 15_000L }) return false
+        saveMissed(c, list + ((number ?: "") to now))
+        return true
+    }
+
+    /** L'enfant a rappelé, a décroché ou a fermé l'avis : on oublie les appels manqués de ce numéro. */
+    fun clearMissed(c: Context, number: String?) {
+        val k = key(number)
+        val list = missed(c)
+        val kept = list.filter { key(it.first) != k }
+        if (kept.size != list.size) saveMissed(c, kept)
+    }
+
+    /** Envoi automatique de la position après des appels manqués : au plus une fois par quart d'heure et par contact. */
+    fun autoPositionDue(c: Context, key: String): Boolean {
+        val now = System.currentTimeMillis()
+        if (now - p(c).getLong("autopos_$key", 0) < 15 * 60_000L) return false
+        p(c).edit().putLong("autopos_$key", now).apply()
+        return true
+    }
+
+    // ---------- Zones (maison, école…) transmises par le téléphone parent ----------
+    fun zones(c: Context): List<Zone> = Zones.parse(try { JSONArray(p(c).getString("zones", "[]")) } catch (e: Exception) { null })
+
+    /** Nouvelles zones : la zone actuelle est à redéterminer (sans SMS la première fois). */
+    fun setZones(c: Context, json: String) = p(c).edit().putString("zones", json).remove("zone_now").apply()
+
+    /** Zone où se trouve le téléphone ("" = aucune), ou null si pas encore déterminée. */
+    fun currentZone(c: Context): String? = p(c).getString("zone_now", null)
+    fun setCurrentZone(c: Context, v: String) = p(c).edit().putString("zone_now", v).apply()
+
     // ---------- Plages horaires ----------
+    /** Mode école forcé ("on") ou suspendu ("off") par SMS d'un parent, pour la journée en cours seulement. */
+    fun schoolOverride(c: Context): String {
+        val v = p(c).getString("school_override", "") ?: ""
+        return if (v.substringAfter("|", "") == today()) v.substringBefore("|") else ""
+    }
+
+    fun setSchoolOverride(c: Context, v: String) =
+        p(c).edit().putString("school_override", if (v.isEmpty()) "" else "$v|${today()}").apply()
+
     fun schoolEnabled(c: Context) = p(c).getBoolean("school_on", false)
     fun schoolDays(c: Context): Set<Int> =
         (p(c).getString("school_days", "2,3,5,6") ?: "").split(",").mapNotNull { it.trim().toIntOrNull() }.toSet()

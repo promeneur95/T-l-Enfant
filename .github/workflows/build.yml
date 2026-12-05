@@ -3,6 +3,8 @@ name: Build APK
 on:
   push:
     branches: [main]
+  # Demande de fusion : compilation de contrôle uniquement, rien n'est publié
+  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -46,6 +48,7 @@ jobs:
         run: cp app/build/outputs/apk/release/app-release.apk TelEnfant.apk
 
       - name: Publier la version
+        if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ github.run_number }}

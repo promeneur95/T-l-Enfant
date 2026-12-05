@@ -108,7 +108,7 @@ class ParentActivity : Activity() {
         box.addView(name); box.addView(radius)
         AlertDialog.Builder(this)
             .setTitle("Nouvelle zone")
-            .setMessage("Vous serez prévenu à chaque arrivée et départ.")
+            .setMessage("Vous serez prévenu à chaque arrivée et départ : notification ici, et SMS envoyé par le téléphone de l'enfant aux contacts SOS.")
             .setView(box)
             .setPositiveButton("Créer") { _, _ ->
                 val n = name.text.toString().trim().ifEmpty { "Zone" }
@@ -195,6 +195,7 @@ class ParentActivity : Activity() {
     private fun refresh() {
         val code = Store.parentCode(this)
         if (code.isBlank()) return
+        try { ParentStore.syncZones(this) } catch (_: Exception) {}
         Thread {
             val points = try { Tracker.poll(code, "12h") } catch (e: Exception) { null }
             runOnUiThread { show(points) }
@@ -213,16 +214,24 @@ class ParentActivity : Activity() {
         val fmt = SimpleDateFormat("EEE d MMM HH:mm", Locale.FRANCE)
         val name = latest.optString("name").ifBlank { "Enfant" }
         val ago = (System.currentTimeMillis() - latest.optLong("t")) / 60_000
+        // Heure réelle de la position affichée : elle peut être plus ancienne que le dernier signe de vie
+        val hm = SimpleDateFormat("HH:mm", Locale.FRANCE)
+        val posInfo = last?.let { p ->
+            val lt = p.optLong("lt", p.optLong("t"))
+            val age = (System.currentTimeMillis() - lt) / 60_000
+            " · 📍 position de ${hm.format(Date(lt))}" + (if (age >= 10) " (⚠️ il y a $age min)" else "") +
+                ", précision ${p.optDouble("acc").toInt()} m"
+        } ?: " · 📍 aucune position reçue"
         info.text = "$name · vu il y a ${if (ago < 1) "moins d'1" else ago.toString()} min (${fmt.format(Date(latest.optLong("t")))})" +
             " · 🔋 ${latest.optInt("bat")} %" +
             (if (ParentStore.zones(this).isNotEmpty()) " · zones : ${ParentStore.get(this, "zone").ifEmpty { "aucune" }}" else "") +
-            (last?.let { " · précision ${it.optDouble("acc").toInt()} m" } ?: "")
+            posInfo
 
         val arr = JSONArray()
         withPos.forEach {
             arr.put(JSONObject().put("lat", it.optDouble("lat")).put("lon", it.optDouble("lon"))
                 .put("acc", it.optDouble("acc")).put("sos", it.optBoolean("sos"))
-                .put("label", fmt.format(Date(it.optLong("t")))))
+                .put("label", fmt.format(Date(it.optLong("lt", it.optLong("t"))))))
         }
         if (mapReady) web.evaluateJavascript("show(${arr}, ${ParentStore.zonesJson(this)});", null)
         try { ParentJob.check(this, points) } catch (_: Exception) {}

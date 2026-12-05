@@ -11,6 +11,34 @@ Appli Android qui bride un téléphone (testée pour Samsung Galaxy A16) : l'enf
 - Verrous : mode sans échec, réinitialisation depuis les Réglages, débogage USB, transfert de fichiers USB, ajout d'utilisateur ou de compte, désinstallation.
 - La réinitialisation par le **mode recovery** (boutons physiques) reste possible : c'est la porte de sortie en cas de code oublié.
 
+## Appels manqués
+
+Un appel manqué d'un contact enregistré s'affiche en haut de l'accueil (« Maman t'a appelé ») et sur l'écran de veille, avec un bouton **Rappeler**. L'avis disparaît quand l'enfant rappelle, décroche un nouvel appel de ce contact ou touche ✕. Les appels refusés par le mode école apparaissent à la fin de la plage horaire.
+
+## Commandes par SMS
+
+Les parents pilotent le téléphone par SMS : le SMS le réveille même en veille, fonctionne sans internet, et l'enfant ne voit ni la commande ni la réponse.
+
+Depuis un **contact SOS** (ou n'importe quel contact si aucun n'est marqué SOS) :
+
+- `#position` : réponse avec un lien Google Maps, l'adresse, la précision et la batterie ;
+- `#sonne` : sonnerie forte pendant 30 secondes, même en vibreur ;
+- `#etat` : batterie, mode en cours, sonnerie ou vibreur, internet, suivi, version ;
+- `#aide` : liste des commandes.
+
+Depuis un contact **marqué SOS uniquement** :
+
+- `#urgent Rentre tout de suite` : message en plein écran avec sonnerie ; le parent reçoit un SMS quand l'enfant touche « J'ai lu » ;
+- `#ecole off` / `#ecole on` : suspend ou active le mode école jusqu'au soir (`#ecole auto` revient aux horaires) ;
+- `#contact Mamie 0612345678` : ajoute un contact ; tous les contacts SOS reçoivent un SMS de confirmation.
+
+## SMS automatiques
+
+Avec l'option « SMS automatiques » du menu parent, les contacts marqués SOS reçoivent aussi :
+
+- la position du téléphone après **deux appels manqués** de leur part en dix minutes ;
+- un SMS à chaque **arrivée ou départ d'une zone** (maison, école…). Les zones se créent sur le téléphone parent (appui long sur la carte) et sont transmises au téléphone de l'enfant, qui les surveille lui-même.
+
 ## Menu parent
 
 Sur l'écran d'accueil, **appuyer 5 fois rapidement sur l'heure**, puis saisir le code admin (créé au premier lancement).

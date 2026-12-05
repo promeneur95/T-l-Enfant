@@ -117,6 +117,7 @@ class ParentControlActivity : Activity() {
         row.addView(Ui.button(this, "📍 Localiser", Ui.BLUE, 16f) { send(JSONObject().put("cmd", "locate")) },
             LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = Ui.dp(this@ParentControlActivity, 4) })
         body.addView(row)
+        body.addView(Ui.text(this, "Pas de réponse (téléphone en veille ou sans internet) ? Envoyez-lui par SMS, depuis un contact SOS, « #position », « #sonne » ou « #etat » : il répond par SMS. « #aide » donne toutes les commandes.", 13f, Ui.GREY), full())
         body.addView(Ui.button(this, "🔄 Rafraîchir l'état du téléphone", Ui.GREY, 15f) {
             send(JSONObject().put("cmd", "status"))
         }, full())
