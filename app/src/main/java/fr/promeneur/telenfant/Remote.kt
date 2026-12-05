@@ -35,8 +35,8 @@ object Remote {
         val events = try { Tracker.pollEvents(code, cmdTopic(code), since) } catch (e: Exception) { return }
         var changed = false
         var statusAsked = false
-        events.forEach { (ntfyId, cmd) ->
-            if (ntfyId.isNotEmpty()) Store.setLastCommandId(c, ntfyId)
+        events.forEach { (msgId, cmd) ->
+            if (msgId.isNotEmpty()) Store.setLastCommandId(c, msgId)
             // Une commande ancienne est ignorée, sauf la liste des zones (simple mise à niveau, sans effet immédiat)
             if (cmd.optString("cmd") != "zones" && System.currentTimeMillis() - cmd.optLong("t") > 2 * 3600_000L) return@forEach
             if (Store.commandSeen(c, cmd.optString("id"))) return@forEach
