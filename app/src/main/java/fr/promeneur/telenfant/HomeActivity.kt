@@ -53,7 +53,14 @@ class HomeActivity : Activity() {
     }
 
     private val smsChanged = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) = buildContent()
+        override fun onReceive(context: Context, intent: Intent) = refreshScreens()
+    }
+
+    /** Reconstruit l'accueil, et l'écran de veille s'il est affiché (nouveau SMS, appel manqué…). */
+    private fun refreshScreens() {
+        buildContent()
+        if (::veille.isInitialized && veille.visibility == View.VISIBLE) buildVeille()
+        updateClock()
     }
 
     private val screenOff = object : BroadcastReceiver() {
@@ -142,8 +149,7 @@ class HomeActivity : Activity() {
         Rules.backHome(this)
         Rules.enforce(this)
         enterKiosk()
-        buildContent()
-        updateClock()
+        refreshScreens()
         handler.removeCallbacks(ticker)
         handler.post(ticker)
         val f = IntentFilter(SmsStore.ACTION_CHANGED)
@@ -275,6 +281,7 @@ class HomeActivity : Activity() {
                 setPadding(Ui.dp(context, 12), Ui.dp(context, 10), Ui.dp(context, 12), Ui.dp(context, 10))
             }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = Ui.dp(this@HomeActivity, 8) })
         }
+        addMissedCalls(body)
         val contacts = Store.contacts(this).filter { Rules.contactAllowedNow(this, it) }
         if (contacts.isEmpty()) {
             body.addView(Ui.text(this, "🧸\nAucun contact pour l'instant.\nDemande à un parent de les ajouter.", 18f, Ui.TEXT).apply {
@@ -284,11 +291,12 @@ class HomeActivity : Activity() {
             }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         }
         val unread = SmsStore.unreadByKey(this)
+        val missed = Store.missed(this).groupingBy { Store.key(it.first) }.eachCount()
         contacts.chunked(2).forEachIndexed { row, pair ->
             val line = Ui.horizontal(this)
             pair.forEachIndexed { col, c ->
                 val color = p.cards[(row * 2 + col) % p.cards.size]
-                line.addView(card(c, color, p, unread[Store.key(c.number)] ?: 0),
+                line.addView(card(c, color, p, unread[Store.key(c.number)] ?: 0, missed[Store.key(c.number)] ?: 0),
                     LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply {
                         val m = Ui.dp(this@HomeActivity, 6)
                         setMargins(m, m, m, m)
@@ -363,7 +371,49 @@ class HomeActivity : Activity() {
         minimumWidth = Ui.dp(context, sizeDp); minimumHeight = Ui.dp(context, sizeDp)
     }
 
-    private fun card(c: Contact, color: Int, p: Palette, unread: Int): LinearLayout {
+    /** Appels manqués des contacts joignables en ce moment : (contact, nombre, heure du dernier), le plus récent d'abord. */
+    private fun missedByContact(): List<Triple<Contact, Int, Long>> =
+        Store.missed(this).groupBy { Store.key(it.first) }.values.mapNotNull { calls ->
+            val contact = Store.find(this, calls.last().first) ?: return@mapNotNull null
+            if (!Rules.contactAllowedNow(this, contact)) return@mapNotNull null
+            Triple(contact, calls.size, calls.maxOf { it.second })
+        }.sortedByDescending { it.third }
+
+    private fun whenText(t: Long): String {
+        val now = Calendar.getInstance()
+        val then = Calendar.getInstance().apply { timeInMillis = t }
+        val sameDay = now.get(Calendar.YEAR) == then.get(Calendar.YEAR) &&
+            now.get(Calendar.DAY_OF_YEAR) == then.get(Calendar.DAY_OF_YEAR)
+        return SimpleDateFormat(if (sameDay) "'à' HH:mm" else "EEEE 'à' HH:mm", Locale.FRANCE).format(Date(t))
+    }
+
+    /** Bandeau « Untel t'a appelé » en haut de l'accueil, avec rappel en un geste. */
+    private fun addMissedCalls(body: LinearLayout) {
+        missedByContact().forEach { (contact, count, last) ->
+            val line = Ui.horizontal(this).apply {
+                background = Ui.rounded(0xFFEF6C00.toInt(), Ui.dp(context, 18).toFloat(), Ui.dp(context, 2), Color.WHITE)
+                setPadding(Ui.dp(context, 12), Ui.dp(context, 8), Ui.dp(context, 8), Ui.dp(context, 8))
+                elevation = Ui.dp(context, 4).toFloat()
+            }
+            val detail = if (count > 1) "$count appels manqués, le dernier ${whenText(last)}" else "Appel manqué ${whenText(last)}"
+            line.addView(Ui.text(this, "📞 ${contact.emoji} ${contact.name} t'a appelé\n$detail", 16f, Color.WHITE, true),
+                LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            line.addView(Ui.button(this, "Rappeler", Ui.GREEN, 16f) {
+                CallManager.dial(this, contact.number)
+                buildContent()
+            }, LinearLayout.LayoutParams(WRAP_CONTENT, Ui.dp(this, 56)).apply { marginStart = Ui.dp(this@HomeActivity, 6) })
+            line.addView(Ui.button(this, "✕", 0x33000000, 16f) {
+                Store.clearMissed(this, contact.number)
+                buildContent()
+            }, LinearLayout.LayoutParams(Ui.dp(this, 48), Ui.dp(this, 56)).apply { marginStart = Ui.dp(this@HomeActivity, 6) })
+            body.addView(line, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+                val m = Ui.dp(this@HomeActivity, 6)
+                setMargins(m, 0, m, Ui.dp(this@HomeActivity, 8))
+            })
+        }
+    }
+
+    private fun card(c: Contact, color: Int, p: Palette, unread: Int, missed: Int): LinearLayout {
         val card = Ui.vertical(this, 12).apply {
             gravity = Gravity.CENTER_HORIZONTAL
             background = Ui.rounded(color, Ui.dp(context, 24).toFloat(), Ui.dp(context, 2), Color.WHITE)
@@ -382,7 +432,9 @@ class HomeActivity : Activity() {
             setPadding(0, Ui.dp(context, 6), 0, Ui.dp(context, 8))
         }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         val row = Ui.horizontal(this)
-        val call = Ui.button(this, "📞", p.accent, 22f) { CallManager.dial(this, c.number) }
+        val call = Ui.button(this, if (missed > 0) "📞 $missed" else "📞", if (missed > 0) 0xFFEF6C00.toInt() else p.accent, 22f) {
+            CallManager.dial(this, c.number)
+        }
         val sms = Ui.button(this, if (unread > 0) "💬 $unread" else "💬", if (unread > 0) 0xFFEF6C00.toInt() else p.accent, 22f) {
             startActivity(Intent(this, SmsActivity::class.java).putExtra(SmsActivity.EXTRA_NUMBER, c.number))
         }
@@ -533,6 +585,15 @@ class HomeActivity : Activity() {
         val bat = Ui.text(this, "", 16f, 0xFFCFD8DC.toInt()).apply { gravity = Gravity.CENTER }
         batteries += bat
         veille.addView(bat, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        val missed = missedByContact()
+        if (missed.isNotEmpty()) {
+            val names = missed.joinToString(", ") { it.first.name }
+            veille.addView(Ui.text(this, "📞 ${if (missed.sumOf { it.second } > 1) "Appels manqués" else "Appel manqué"} : $names", 20f, Color.WHITE, true).apply {
+                gravity = Gravity.CENTER
+                background = Ui.rounded(0xFFEF6C00.toInt(), Ui.dp(context, 18).toFloat())
+                setPadding(Ui.dp(context, 14), Ui.dp(context, 10), Ui.dp(context, 14), Ui.dp(context, 10))
+            }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = Ui.dp(this@HomeActivity, 20) })
+        }
         veille.addView(View(this), LinearLayout.LayoutParams(1, 0, 1f))
 
         val sos = roundButton("🆘\nSOS", Ui.RED, 110)

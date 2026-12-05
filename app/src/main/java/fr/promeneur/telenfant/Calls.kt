@@ -10,6 +10,7 @@ import android.telecom.Call
 import android.telecom.CallAudioState
 import android.telecom.CallScreeningService
 import android.telecom.CallScreeningService.CallResponse
+import android.telecom.DisconnectCause
 import android.telecom.InCallService
 import android.telecom.TelecomManager
 import android.widget.Toast
@@ -83,6 +84,8 @@ object CallManager {
             return
         }
         if (emergency) Store.markEmergencyCall(c)
+        // L'enfant rappelle : l'avis d'appel manqué disparaît
+        Store.clearMissed(c, number)
         val uri = Uri.fromParts("tel", number, null)
         if (c.checkSelfPermission(Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED) {
             c.getSystemService(TelecomManager::class.java).placeCall(uri, Bundle())
@@ -95,8 +98,12 @@ object CallManager {
 /** Interface d'appel système : reçoit tous les appels quand l'appli est le téléphone par défaut. */
 class CallService : InCallService() {
 
+    /** Appels décrochés (pour distinguer un appel manqué d'un appel terminé). */
+    private val answered = mutableSetOf<Call>()
+
     private val cb = object : Call.Callback() {
         override fun onStateChanged(call: Call, state: Int) {
+            if (state == Call.STATE_ACTIVE) answered += call
             updateRinging()
             CallManager.notifyChanged()
         }
@@ -126,9 +133,12 @@ class CallService : InCallService() {
         val incoming = call.details.callDirection == Call.Details.DIRECTION_INCOMING
         if (incoming && !Store.incomingAllowed(this, number)) {
             Store.logBlocked(this, "appel", number, reason = Store.blockReason(this, number))
+            // Contact refusé à cause du mode école : l'enfant le verra en appel manqué ensuite
+            if (Store.addMissed(this, number)) SmsStore.changed(this)
             call.reject(false, null)
             return
         }
+        if (stateOf(call) == Call.STATE_ACTIVE) answered += call
         call.registerCallback(cb)
         CallManager.calls += call
         updateRinging()
@@ -142,7 +152,15 @@ class CallService : InCallService() {
     override fun onCallRemoved(call: Call) {
         super.onCallRemoved(call)
         call.unregisterCallback(cb)
-        CallManager.calls -= call
+        val tracked = CallManager.calls.remove(call)
+        val wasAnswered = answered.remove(call)
+        if (tracked && call.details.callDirection == Call.Details.DIRECTION_INCOMING) {
+            val number = call.details.handle?.schemeSpecificPart
+            val refused = call.details.disconnectCause?.code == DisconnectCause.REJECTED
+            if (wasAnswered) Store.clearMissed(this, number)
+            // Ni décroché ni refusé par l'enfant : appel manqué, affiché sur l'accueil
+            else if (!refused && Store.addMissed(this, number)) SmsStore.changed(this)
+        }
         updateRinging()
         CallManager.notifyChanged()
     }
@@ -167,6 +185,7 @@ class ScreeningService : CallScreeningService() {
         } else {
             val n = details.handle?.schemeSpecificPart
             Store.logBlocked(this, "appel", n, reason = Store.blockReason(this, n))
+            if (Store.addMissed(this, n)) SmsStore.changed(this)
             CallResponse.Builder()
                 .setDisallowCall(true)
                 .setRejectCall(true)

@@ -2,10 +2,13 @@ package fr.promeneur.telenfant
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -21,6 +24,8 @@ import android.os.CancellationSignal
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Base64
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -30,6 +35,7 @@ import java.security.SecureRandom
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
@@ -227,7 +233,11 @@ object Tracker {
             .put("t", System.currentTimeMillis())
             .put("bat", Locator.battery(c))
             .put("sos", sos)
-        if (loc != null) json.put("lat", loc.latitude).put("lon", loc.longitude).put("acc", loc.accuracy.toDouble())
+        if (loc != null) {
+            json.put("lat", loc.latitude).put("lon", loc.longitude).put("acc", loc.accuracy.toDouble())
+            // Heure réelle du relevé : une ancienne position ne doit pas passer pour une position fraîche
+            if (loc.time > 0) json.put("lt", loc.time)
+        }
         post(code, topic(code), json)
     }
 
@@ -267,9 +277,12 @@ class TrackingService : Service() {
         private const val HEARTBEAT = 30 * 60_000L
         private const val MIN_DISTANCE = 100f
         private const val TICK = 60_000L
+        /** Réveil programmé : le téléphone en veille continue de lire les commandes et d'envoyer sa position. */
+        private const val WAKE_PERIOD = 5 * 60_000L
+        const val ACTION_WAKE = "fr.promeneur.telenfant.WAKE"
 
-        fun sync(c: Context) {
-            val i = Intent(c, TrackingService::class.java)
+        fun sync(c: Context, action: String? = null) {
+            val i = Intent(c, TrackingService::class.java).setAction(action)
             try {
                 if (Store.mode(c) == "child" && Locator.hasPermission(c)) c.startForegroundService(i) else c.stopService(i)
             } catch (_: Exception) {}
@@ -280,6 +293,10 @@ class TrackingService : Service() {
     private var lastSent: Location? = null
     private var lastSentAt = 0L
     private var listening = false
+    /** Dernière position reçue mais pas encore envoyée (intervalle minimal non écoulé). */
+    private var pending: Location? = null
+    private var locating = false
+    private val polling = AtomicBoolean(false)
 
     private val listener = object : LocationListener {
         override fun onLocationChanged(location: Location) = consider(location)
@@ -287,15 +304,6 @@ class TrackingService : Service() {
         override fun onProviderDisabled(provider: String) {}
         @Deprecated("Deprecated in Java")
         override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
-    }
-
-    private val heartbeat = object : Runnable {
-        override fun run() {
-            if (Store.trackingEnabled(this@TrackingService)) {
-                Locator.current(this@TrackingService, 30_000) { loc -> send(loc) }
-            }
-            handler.postDelayed(this, HEARTBEAT)
-        }
     }
 
     private val ticker = object : Runnable {
@@ -319,20 +327,22 @@ class TrackingService : Service() {
         if (Build.VERSION.SDK_INT >= 29) startForeground(7, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
         else startForeground(7, notif)
         updateListening()
-        handler.post(heartbeat)
         handler.post(ticker)
+        scheduleWake()
         try { registerReceiver(shutdown, android.content.IntentFilter(Intent.ACTION_SHUTDOWN)) } catch (_: Exception) {}
     }
 
     private val shutdown = ShutdownReceiver()
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (Store.mode(this) != "child") stopSelf() else updateListening()
+        if (Store.mode(this) != "child") { stopSelf(); return START_STICKY }
+        updateListening()
+        if (intent?.action == ACTION_WAKE) tick()
+        scheduleWake()
         return START_STICKY
     }
 
     override fun onDestroy() {
-        handler.removeCallbacks(heartbeat)
         handler.removeCallbacks(ticker)
         try { unregisterReceiver(shutdown) } catch (_: Exception) {}
         stopListening()
@@ -365,7 +375,33 @@ class TrackingService : Service() {
             Rules.enforce(app)
         } catch (_: Exception) {}
         checkBattery()
-        if (Store.trackingEnabled(app)) Thread { try { Remote.pollCommands(app) } catch (_: Exception) {} }.start()
+        if (!Store.trackingEnabled(app)) return
+        flushPosition()
+        if (polling.compareAndSet(false, true)) {
+            Thread { try { Remote.pollCommands(app) } catch (_: Exception) {} finally { polling.set(false) } }.start()
+        }
+    }
+
+    /** Prochain réveil : dès que la position en attente peut partir, sinon toutes les 5 minutes. */
+    private fun scheduleWake() {
+        val wait = if (pending != null) MIN_INTERVAL - (System.currentTimeMillis() - lastSentAt) + 2_000L else WAKE_PERIOD
+        Wake.schedule(this, wait.coerceIn(15_000L, WAKE_PERIOD))
+    }
+
+    /** Envoie la position restée en attente, ou un point régulier si rien n'est parti depuis 30 minutes. */
+    private fun flushPosition() {
+        val now = System.currentTimeMillis()
+        val p = pending
+        if (p != null && now - lastSentAt >= MIN_INTERVAL) {
+            send(p)
+        } else if (now - lastSentAt >= HEARTBEAT && !locating) {
+            locating = true
+            Wake.hold(this, 45_000L)
+            Locator.current(this, 30_000) { loc ->
+                locating = false
+                send(loc)
+            }
+        }
     }
 
     private fun checkBattery() {
@@ -384,12 +420,20 @@ class TrackingService : Service() {
         val now = System.currentTimeMillis()
         val prev = lastSent
         val moved = prev == null || prev.distanceTo(loc) >= MIN_DISTANCE
-        if ((moved && now - lastSentAt >= MIN_INTERVAL) || now - lastSentAt >= HEARTBEAT) send(loc)
+        when {
+            (moved && now - lastSentAt >= MIN_INTERVAL) || now - lastSentAt >= HEARTBEAT -> send(loc)
+            // Trop tôt pour renvoyer : on la garde. Sans cela, la position d'arrivée était perdue
+            // (le téléphone ne bouge plus, donc plus aucune position n'est reçue ensuite).
+            moved -> { pending = loc; scheduleWake() }
+            else -> pending = null
+        }
     }
 
     private fun send(loc: Location?) {
         lastSentAt = System.currentTimeMillis()
         if (loc != null) lastSent = loc
+        pending = null
+        Wake.hold(this, 20_000L)
         Thread { Tracker.publish(applicationContext, loc, sos = false) }.start()
     }
 }
@@ -409,5 +453,47 @@ class ShutdownReceiver : android.content.BroadcastReceiver() {
         if (Store.mode(context) != "child" || !Store.alertsEnabled(context)) return
         val text = "Le téléphone de ${Alerts.name(context)} s'éteint (batterie ${Locator.battery(context)} %)."
         Sos.targets(context).forEach { SmsStore.send(context, it.number, text) }
+    }
+}
+
+/** Garde le téléphone éveillé le temps d'un travail, et programme le prochain réveil du service gardien. */
+object Wake {
+    private var lock: PowerManager.WakeLock? = null
+
+    @Synchronized
+    fun hold(c: Context, ms: Long) {
+        try {
+            val l = lock ?: c.applicationContext.getSystemService(PowerManager::class.java)
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "telenfant:travail")
+                .also { it.setReferenceCounted(false); lock = it }
+            l.acquire(ms)
+        } catch (_: Exception) {}
+    }
+
+    fun schedule(c: Context, delayMs: Long) {
+        val am = c.getSystemService(AlarmManager::class.java) ?: return
+        val pi = PendingIntent.getBroadcast(
+            c, 77, Intent(c, WakeReceiver::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val at = SystemClock.elapsedRealtime() + delayMs
+        try {
+            if (Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms()) {
+                am.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, at, pi)
+                return
+            }
+        } catch (_: Exception) {}
+        try { am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, at, pi) } catch (_: Exception) {}
+    }
+}
+
+/** Réveil programmé : relance le service gardien même quand le téléphone dort au fond du cartable. */
+class WakeReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (Store.mode(context) != "child") return
+        Wake.hold(context, 30_000L)
+        // Le réveil suivant est programmé d'abord : la chaîne ne s'interrompt jamais
+        Wake.schedule(context, 5 * 60_000L)
+        TrackingService.sync(context, TrackingService.ACTION_WAKE)
     }
 }

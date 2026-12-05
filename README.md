@@ -11,6 +11,19 @@ Appli Android qui bride un téléphone (testée pour Samsung Galaxy A16) : l'enf
 - Verrous : mode sans échec, réinitialisation depuis les Réglages, débogage USB, transfert de fichiers USB, ajout d'utilisateur ou de compte, désinstallation.
 - La réinitialisation par le **mode recovery** (boutons physiques) reste possible : c'est la porte de sortie en cas de code oublié.
 
+## Appels manqués
+
+Un appel manqué d'un contact enregistré s'affiche en haut de l'accueil (« Maman t'a appelé ») et sur l'écran de veille, avec un bouton **Rappeler**. L'avis disparaît quand l'enfant rappelle, décroche un nouvel appel de ce contact ou touche ✕. Les appels refusés par le mode école apparaissent à la fin de la plage horaire.
+
+## Commandes par SMS
+
+Un **contact SOS** (ou n'importe quel contact si aucun n'est marqué SOS) peut envoyer au téléphone de l'enfant un SMS contenant uniquement :
+
+- `#position` : le téléphone répond par SMS avec un lien Google Maps, l'adresse, la précision et la batterie ;
+- `#sonne` : le téléphone sonne fort pendant 30 secondes, même en vibreur.
+
+Ces SMS réveillent le téléphone même en veille et fonctionnent sans internet. L'enfant ne les voit pas dans sa messagerie.
+
 ## Menu parent
 
 Sur l'écran d'accueil, **appuyer 5 fois rapidement sur l'heure**, puis saisir le code admin (créé au premier lancement).

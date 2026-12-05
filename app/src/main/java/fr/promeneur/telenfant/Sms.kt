@@ -7,7 +7,9 @@ import android.content.Context
 import android.content.Intent
 import android.media.RingtoneManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.provider.Telephony
@@ -89,9 +91,12 @@ object SmsStore {
         } catch (_: Exception) {}
     }
 
-    /** Envoi d'un SMS (uniquement vers un numéro autorisé). */
+    /**
+     * Envoi d'un SMS (uniquement vers un numéro autorisé).
+     * visible = false : réponse automatique à une commande, absente de la conversation de l'enfant.
+     */
     @Suppress("DEPRECATION")
-    fun send(c: Context, number: String, body: String): Boolean {
+    fun send(c: Context, number: String, body: String, visible: Boolean = true): Boolean {
         if (!Store.isAllowed(c, number) || body.isBlank()) return false
         return try {
             val sm: SmsManager = if (Build.VERSION.SDK_INT >= 31) c.getSystemService(SmsManager::class.java)
@@ -99,8 +104,10 @@ object SmsStore {
             val parts = sm.divideMessage(body)
             if (parts.size > 1) sm.sendMultipartTextMessage(number, null, parts, null, null)
             else sm.sendTextMessage(number, null, body, null, null)
-            insert(c, number, body, incoming = false)
-            changed(c)
+            if (visible) {
+                insert(c, number, body, incoming = false)
+                changed(c)
+            }
             true
         } catch (e: Exception) {
             false
@@ -128,12 +135,83 @@ class SmsReceiver : BroadcastReceiver() {
             Store.logBlocked(context, "sms", sender, body)
             return
         }
+        // Commande d'un parent (#position, #sonne) : traitée sans rien afficher à l'enfant
+        if (SmsCommands.handle(context, sender, body)) return
         SmsStore.insert(context, sender, body, incoming = true, sentAt = msgs[0].timestampMillis)
         SmsStore.alert(context)
         SmsStore.changed(context)
     }
 }
 
+/**
+ * Commandes par SMS, réservées aux contacts SOS (les parents) : le SMS réveille le téléphone
+ * même en veille profonde et la réponse revient par SMS, sans internet ni appli côté parent.
+ *   #position : répond avec la position, l'adresse et la batterie
+ *   #sonne    : fait sonner fort le téléphone pendant 30 secondes
+ */
+object SmsCommands {
+    private val POSITION = setOf("position", "pos", "loc", "localise", "localiser", "localisation", "ou")
+    private val RING = setOf("sonne", "sonner", "sonnerie")
+
+    /** Mot de commande si le SMS n'est rien d'autre qu'une commande (« #position », « # Position ? »…). */
+    fun parse(body: String): String? {
+        val plain = java.text.Normalizer.normalize(body, java.text.Normalizer.Form.NFD)
+            .replace(Regex("\\p{M}+"), "").lowercase().trim()
+        val word = Regex("^#\\s*([a-z]+)\\s*[?!.]*$").find(plain)?.groupValues?.get(1) ?: return null
+        return when (word) {
+            in POSITION -> "position"
+            in RING -> "sonne"
+            else -> null
+        }
+    }
+
+    /** Renvoie true si le SMS était une commande (il n'est alors pas montré à l'enfant). */
+    fun handle(c: Context, sender: String, body: String): Boolean {
+        val cmd = parse(body) ?: return false
+        val app = c.applicationContext
+        // Mêmes destinataires que le SOS : contacts marqués SOS, ou tous si aucun ne l'est
+        if (Sos.targets(app).none { Store.key(it.number) == Store.key(sender) }) return false
+        when (cmd) {
+            "position" -> position(app, sender)
+            "sonne" -> {
+                Wake.hold(app, 40_000L)
+                Handler(Looper.getMainLooper()).post { Ringer.ring(app, 30) }
+                Thread { SmsStore.send(app, sender, "Le telephone de ${name(app)} sonne pendant 30 secondes.", visible = false) }.start()
+            }
+        }
+        return true
+    }
+
+    private fun name(c: Context) = Store.childName(c).ifBlank { "votre enfant" }
+
+    private fun position(app: Context, sender: String) {
+        Wake.hold(app, 70_000L)
+        TrackingService.sync(app)
+        Handler(Looper.getMainLooper()).post {
+            Locator.current(app, 40_000) { loc ->
+                Thread {
+                    val now = System.currentTimeMillis()
+                    val text = buildString {
+                        append("Position de ${name(app)}")
+                        if (loc != null) {
+                            val age = if (loc.time > 0) (now - loc.time) / 60_000 else 0
+                            if (age >= 3) append(" (derniere connue, il y a $age min)")
+                            append(" : ").append(Locator.mapsLink(loc))
+                            append(" (precision ${loc.accuracy.toInt()} m)")
+                            Locator.address(app, loc)?.let { append("\nAdresse : ").append(it) }
+                        } else {
+                            append(" introuvable (GPS indisponible).")
+                        }
+                        append("\nBatterie : ${Locator.battery(app)} %")
+                        append("\nHeure : ").append(java.text.SimpleDateFormat("HH:mm", java.util.Locale.FRANCE).format(java.util.Date(now)))
+                    }
+                    SmsStore.send(app, sender, text, visible = false)
+                    try { Tracker.publish(app, loc, sos = false) } catch (_: Exception) {}
+                }.start()
+            }
+        }
+    }
+}
 
 /** « Répondre par message » depuis un appel entrant : limité aux contacts autorisés. */
 class HeadlessSmsSendService : Service() {

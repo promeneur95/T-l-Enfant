@@ -40,7 +40,10 @@ object Remote {
             if (Store.commandSeen(c, cmd.optString("id"))) return@forEach
             when (cmd.optString("cmd")) {
                 "ring" -> Handler(Looper.getMainLooper()).post { Ringer.ring(c, 30) }
-                "locate" -> Locator.current(c, 30_000) { loc -> Thread { Tracker.publish(c, loc, sos = false) }.start() }
+                "locate" -> {
+                    Wake.hold(c, 50_000L)
+                    Locator.current(c, 30_000) { loc -> Thread { Tracker.publish(c, loc, sos = false) }.start() }
+                }
                 "status" -> statusAsked = true
                 "contact_add" -> {
                     val number = cmd.optString("number")

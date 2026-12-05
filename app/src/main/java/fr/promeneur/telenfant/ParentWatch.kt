@@ -117,7 +117,7 @@ class ParentJob : JobService() {
                 if (here != before && pos.optLong("t") > ParentStore.getLong(c, "zone_t")) {
                     ParentStore.put(c, "zone", here)
                     ParentStore.putLong(c, "zone_t", pos.optLong("t"))
-                    val time = fmt.format(Date(pos.optLong("t")))
+                    val time = fmt.format(Date(pos.optLong("lt", pos.optLong("t"))))
                     if (here.isNotEmpty()) notify(c, 2, "📍 $name est arrivé·e : $here", "À $time.", false)
                     else if (before.isNotEmpty()) notify(c, 2, "🚶 $name a quitté : $before", "À $time.", false)
                 }

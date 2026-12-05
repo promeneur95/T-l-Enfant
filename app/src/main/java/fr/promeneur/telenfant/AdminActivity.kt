@@ -111,6 +111,7 @@ class AdminActivity : Activity() {
         }
         root.addView(codeView, full())
         root.addView(Ui.text(this, "Sur le téléphone du parent : installer Tél Enfant (même APK), choisir « Téléphone du parent » puis saisir ce code. La position est chiffrée de bout en bout.", 13f, Ui.GREY))
+        root.addView(Ui.text(this, "Par SMS, sans internet : un contact SOS envoie « #position » à ce téléphone et reçoit la position en réponse ; « #sonne » le fait sonner 30 secondes. L'enfant ne voit pas ces messages.", 13f, Ui.GREY), full())
         root.addView(Ui.button(this, "🔁 Générer un nouveau code (l'ancien ne marchera plus)", Ui.GREY, 14f) {
             AlertDialog.Builder(this)
                 .setMessage("Changer le code ? Il faudra saisir le nouveau sur le téléphone parent.")

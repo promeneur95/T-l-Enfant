@@ -164,6 +164,38 @@ object Store {
     fun journal(c: Context): JSONArray = try { JSONArray(p(c).getString("journal", "[]")) } catch (e: Exception) { JSONArray() }
     fun clearJournal(c: Context) = p(c).edit().putString("journal", "[]").putInt("blocked", 0).apply()
 
+    // ---------- Appels manqués des contacts ----------
+    /** Appels manqués non encore vus : (numéro, heure), du plus ancien au plus récent. */
+    fun missed(c: Context): List<Pair<String, Long>> = try {
+        val a = JSONArray(p(c).getString("missed", "[]"))
+        (0 until a.length()).map { a.getJSONObject(it).let { o -> o.optString("n") to o.optLong("t") } }
+    } catch (e: Exception) { emptyList() }
+
+    private fun saveMissed(c: Context, list: List<Pair<String, Long>>) {
+        val a = JSONArray()
+        list.takeLast(30).forEach { a.put(JSONObject().put("n", it.first).put("t", it.second)) }
+        p(c).edit().putString("missed", a.toString()).apply()
+    }
+
+    /** Note un appel manqué (contacts enregistrés uniquement). Renvoie true s'il a été ajouté. */
+    fun addMissed(c: Context, number: String?): Boolean {
+        if (find(c, number) == null) return false
+        val now = System.currentTimeMillis()
+        val list = missed(c)
+        // Le même appel peut être signalé deux fois (filtrage puis interface d'appel)
+        if (list.any { key(it.first) == key(number) && now - it.second < 15_000L }) return false
+        saveMissed(c, list + ((number ?: "") to now))
+        return true
+    }
+
+    /** L'enfant a rappelé, a décroché ou a fermé l'avis : on oublie les appels manqués de ce numéro. */
+    fun clearMissed(c: Context, number: String?) {
+        val k = key(number)
+        val list = missed(c)
+        val kept = list.filter { key(it.first) != k }
+        if (kept.size != list.size) saveMissed(c, kept)
+    }
+
     // ---------- Plages horaires ----------
     fun schoolEnabled(c: Context) = p(c).getBoolean("school_on", false)
     fun schoolDays(c: Context): Set<Int> =
