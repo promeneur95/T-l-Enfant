@@ -80,7 +80,21 @@ class HomeActivity : Activity() {
         startChild()
     }
 
+    companion object {
+        private val instances = mutableSetOf<HomeActivity>()
+
+        /**
+         * Sort du kiosque (parent présent). Le kiosque appartient à la fenêtre d'accueil qui l'a démarré :
+         * s'il en existe deux (accueil système + accueil relancé au démarrage ou après une mise à jour),
+         * le menu parent ne pouvait pas le lever seul et les Réglages refusaient de s'ouvrir.
+         */
+        fun unlockAll() {
+            instances.toList().forEach { try { it.stopLockTask() } catch (_: Exception) {} }
+        }
+    }
+
     private fun startChild() {
+        instances += this
         Policy.apply(this)
         TrackingService.sync(this)
 
@@ -104,6 +118,7 @@ class HomeActivity : Activity() {
     }
 
     override fun onDestroy() {
+        instances -= this
         if (registered) try { unregisterReceiver(screenOff) } catch (_: Exception) {}
         super.onDestroy()
     }
@@ -185,6 +200,8 @@ class HomeActivity : Activity() {
     private fun enterKiosk() {
         if (requestMissingRole()) return
         if (!Policy.isOwner(this) || System.currentTimeMillis() < Store.lockSuspendedUntil) return
+        // Fin de la pause : les applis ouvertes exceptionnellement par le parent quittent le kiosque
+        if (Policy.kioskExtras.isNotEmpty()) Policy.allowInKiosk(this, emptyList())
         val am = getSystemService(ActivityManager::class.java)
         if (am.lockTaskModeState == ActivityManager.LOCK_TASK_MODE_NONE) {
             try { startLockTask() } catch (_: Exception) {}

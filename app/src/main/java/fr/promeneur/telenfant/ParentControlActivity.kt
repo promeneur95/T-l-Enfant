@@ -2,7 +2,9 @@ package fr.promeneur.telenfant
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Intent
 import android.graphics.Color
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -91,6 +93,59 @@ class ParentControlActivity : Activity() {
         }.start()
     }
 
+    /** Mémo des commandes par SMS : un appui prépare le SMS dans la messagerie du parent. */
+    private fun smsMemo() {
+        val box = Ui.vertical(this, 16)
+        box.addView(Ui.text(this, "À envoyer par SMS au téléphone de l'enfant. Il répond par SMS, même en veille ou sans internet, et l'enfant ne voit rien. Touchez une commande pour préparer le SMS.", 14f, Ui.GREY))
+        val number = EditText(this).apply {
+            hint = "Numéro du téléphone de l'enfant (facultatif)"
+            inputType = InputType.TYPE_CLASS_PHONE
+            textSize = 16f
+            setText(ParentStore.get(this@ParentControlActivity, "child_number"))
+        }
+        box.addView(number, full())
+
+        fun compose(text: String) {
+            val n = number.text.toString().trim()
+            ParentStore.put(this, "child_number", n)
+            try {
+                startActivity(Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:" + Uri.encode(n))).putExtra("sms_body", text))
+            } catch (_: Exception) {
+                toast("Aucune messagerie trouvée : envoyez « ${text.trim()} » par SMS.")
+            }
+        }
+        fun group(title: String) = box.addView(Ui.text(this, title, 15f, Ui.TEXT, true).apply {
+            setPadding(0, Ui.dp(context, 14), 0, 0)
+        })
+        fun command(sms: String, what: String, color: Int) {
+            box.addView(Ui.button(this, sms.trim() + "\n" + what, color, 14f) { compose(sms) }.apply {
+                gravity = android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL
+            }, full())
+        }
+
+        group("Depuis un contact SOS (ou tout contact si aucun n'est coché SOS)")
+        command("#position", "Position, adresse et batterie", Ui.BLUE)
+        command("#sonne", "Sonnerie forte pendant 30 secondes", Ui.BLUE)
+        command("#etat", "Batterie, mode, internet, version", Ui.BLUE)
+        command("#aide", "Rappel des commandes", Ui.BLUE)
+
+        group("Depuis un contact coché SOS uniquement")
+        command("#urgent ", "+ votre message : plein écran avec sonnerie, SMS quand il est lu", 0xFF6A1B9A.toInt())
+        command("#ecole off", "Suspend le mode école jusqu'au soir", 0xFF6A1B9A.toInt())
+        command("#ecole on", "Active le mode école jusqu'au soir", 0xFF6A1B9A.toInt())
+        command("#ecole auto", "Retour aux horaires habituels", 0xFF6A1B9A.toInt())
+        command("#contact ", "+ Nom 0612345678 : ajoute un contact", 0xFF6A1B9A.toInt())
+
+        group("SMS envoyés automatiquement aux contacts cochés SOS")
+        box.addView(Ui.text(this, "• Position après 2 appels manqués de votre part en 10 minutes\n• Arrivée ou départ d'une zone (partage de position activé)\n• Batterie faible, extinction du téléphone", 14f, Ui.TEXT))
+
+        AlertDialog.Builder(this)
+            .setTitle("📖 Commandes par SMS")
+            .setView(ScrollView(this).apply { addView(box) })
+            .setPositiveButton("Fermer") { _, _ -> ParentStore.put(this, "child_number", number.text.toString().trim()) }
+            .show()
+    }
+
     private fun section(title: String) {
         body.addView(Ui.space(this, 16))
         body.addView(Ui.text(this, title, 19f, Ui.TEXT, true))
@@ -105,7 +160,9 @@ class ParentControlActivity : Activity() {
         val fmt = SimpleDateFormat("EEE d MMM HH:mm", Locale.FRANCE)
         head.text = if (st == null) "En attente du téléphone de l'enfant (le suivi doit y être activé)…"
         else "${st.optString("name").ifBlank { "Enfant" }} · état du ${fmt.format(Date(st.optLong("t")))} · 🔋 ${st.optInt("bat")} % · v${st.optLong("ver")}" +
-            when (st.optString("mode")) { "SCHOOL" -> " · 🏫 école"; "NIGHT" -> " · 🌙 nuit"; else -> "" }
+            when (st.optString("mode")) { "SCHOOL" -> " · 🏫 école"; "NIGHT" -> " · 🌙 nuit"; else -> "" } +
+            // Compte rendu de la dernière commande exécutée par le téléphone de l'enfant
+            st.optString("act").let { if (it.isBlank()) "" else "\n$it" }
 
         // Actions immédiates
         val row = Ui.horizontal(this)
@@ -117,7 +174,8 @@ class ParentControlActivity : Activity() {
         row.addView(Ui.button(this, "📍 Localiser", Ui.BLUE, 16f) { send(JSONObject().put("cmd", "locate")) },
             LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = Ui.dp(this@ParentControlActivity, 4) })
         body.addView(row)
-        body.addView(Ui.text(this, "Pas de réponse (téléphone en veille ou sans internet) ? Envoyez-lui par SMS, depuis un contact SOS, « #position », « #sonne » ou « #etat » : il répond par SMS. « #aide » donne toutes les commandes.", 13f, Ui.GREY), full())
+        body.addView(Ui.button(this, "📖 Mémo des commandes par SMS", 0xFF00695C.toInt(), 16f) { smsMemo() }, full())
+        body.addView(Ui.text(this, "Pas de réponse aux boutons ci-dessus (téléphone en veille ou sans internet) ? Les commandes par SMS passent quand même.", 13f, Ui.GREY), full())
         body.addView(Ui.button(this, "🔄 Rafraîchir l'état du téléphone", Ui.GREY, 15f) {
             send(JSONObject().put("cmd", "status"))
         }, full())

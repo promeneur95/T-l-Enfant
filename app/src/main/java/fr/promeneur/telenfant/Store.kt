@@ -279,6 +279,10 @@ object Store {
     fun setBatteryAlerted(c: Context, v: Boolean) = p(c).edit().putBoolean("battery_alerted", v).apply()
 
     // ---------- Commandes à distance ----------
+    /** Compte rendu de la dernière commande reçue du parent (« Sonnerie lancée à 18:05 »). */
+    fun lastAction(c: Context) = p(c).getString("last_action", "") ?: ""
+    fun setLastAction(c: Context, v: String) = p(c).edit().putString("last_action", v).apply()
+
     fun lastCommandId(c: Context) = p(c).getString("cmd_last", "") ?: ""
     fun setLastCommandId(c: Context, v: String) = p(c).edit().putString("cmd_last", v).apply()
     fun commandSeen(c: Context, id: String): Boolean {

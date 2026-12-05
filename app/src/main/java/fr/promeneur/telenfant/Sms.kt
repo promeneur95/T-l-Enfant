@@ -204,8 +204,9 @@ object SmsCommands {
             "position" -> position(app, sender)
             "sonne" -> {
                 Wake.hold(app, 40_000L)
-                Handler(Looper.getMainLooper()).post { Ringer.ring(app, 30) }
-                reply(app, sender, "Le telephone de ${name(app)} sonne pendant 30 secondes.")
+                val ok = Ringer.ring(app, 30)
+                reply(app, sender, if (ok) "Le telephone de ${name(app)} sonne pendant 30 secondes."
+                else "Impossible de faire sonner le telephone de ${name(app)} (aucun son disponible).")
             }
             "etat" -> reply(app, sender, state(app))
             "aide" -> reply(app, sender, HELP_TEXT)

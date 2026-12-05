@@ -45,9 +45,11 @@ class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         Policy.apply(context)
         if (intent.action == Intent.ACTION_BOOT_COMPLETED) Sound.applyDefault(context)
-        context.startActivity(
-            Intent(context, HomeActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        )
+        // Téléphone bridé : on revient à l'accueil du système (le nôtre), sans créer une seconde fenêtre d'accueil
+        // qui empêcherait ensuite le menu parent de lever le kiosque.
+        val home = if (Policy.isOwner(context)) Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        else Intent(context, HomeActivity::class.java)
+        try { context.startActivity(home.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Exception) {}
     }
 }
 
