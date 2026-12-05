@@ -139,11 +139,12 @@ object Sos {
 }
 
 /**
- * Partage de position chiffré via le service public ntfy.sh.
+ * Partage de position chiffré via le relais n8n (le serveur ne voit que des messages chiffrés).
  * Le « code de suivi » est le seul secret : il donne le canal et la clé de chiffrement (AES-GCM).
  */
 object Tracker {
-    private const val SERVER = "https://ntfy.sh"
+    /** Relais chiffré sur le serveur n8n de Stellaris (workflow « Tél Enfant - Relais des téléphones »). */
+    private const val RELAY = "https://n8n.stellaris-gestion.com/webhook/telenfant"
     private const val ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
     fun newCode(): String {
@@ -186,43 +187,63 @@ object Tracker {
         return cipher.doFinal(all.copyOfRange(12, all.size))
     }
 
-    /** Dépose un fichier chiffré (pièce jointe ntfy, conservée quelques heures) et renvoie son lien. */
-    fun uploadFile(code: String, data: ByteArray): String? = try {
-        val conn = (URL("$SERVER/${topic(code)}f").openConnection() as HttpURLConnection).apply {
-            requestMethod = "PUT"
-            doOutput = true
-            connectTimeout = 20000
-            readTimeout = 120000
-            setRequestProperty("Filename", "f.bin")
-            setFixedLengthStreamingMode(data.size + 28)
+    /** Raison du dernier échec d'envoi (affichée au parent pour diagnostic). */
+    @Volatile var lastError: String = ""
+
+    private fun describe(e: Exception) = when (e) {
+        is java.net.UnknownHostException -> "pas d'internet ou serveur introuvable"
+        is java.net.SocketTimeoutException -> "délai dépassé"
+        else -> e.javaClass.simpleName + (e.message?.let { " : $it" } ?: "")
+    }
+
+    /** Appel JSON au relais n8n ; renvoie la réponse, ou null (raison dans lastError). */
+    private fun call(path: String, body: JSONObject?, timeout: Int = 20000): JSONObject? = try {
+        val conn = (URL("$RELAY/$path").openConnection() as HttpURLConnection).apply {
+            connectTimeout = 15000
+            readTimeout = timeout
+            if (body != null) {
+                requestMethod = "POST"
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+            }
         }
-        conn.outputStream.use { it.write(encryptBytes(code, data)) }
-        val resp = conn.inputStream.bufferedReader().use { it.readText() }
-        JSONObject(resp).optJSONObject("attachment")?.optString("url")?.takeIf { it.isNotEmpty() }
-    } catch (_: Exception) { null }
+        if (body != null) conn.outputStream.use { it.write(body.toString().toByteArray()) }
+        val rc = conn.responseCode
+        if (rc !in 200..299) {
+            lastError = if (rc == 404) "relais n8n inactif (HTTP 404)" else "réponse du serveur HTTP $rc"
+            conn.disconnect()
+            null
+        } else {
+            val text = conn.inputStream.bufferedReader().use { it.readText() }
+            conn.disconnect()
+            lastError = ""
+            JSONObject(text.ifBlank { "{}" })
+        }
+    } catch (e: Exception) { lastError = describe(e); null }
+
+    /** Dépose un fichier chiffré sur le relais (conservé 24 h) et renvoie son lien. */
+    fun uploadFile(code: String, data: ByteArray): String? {
+        val d = Base64.encodeToString(encryptBytes(code, data), Base64.NO_WRAP)
+        val k = call("file", JSONObject().put("d", d), 120000)?.optString("k")?.takeIf { it.isNotEmpty() } ?: run {
+            if (lastError.isEmpty()) lastError = "réponse inattendue du relais"
+            return null
+        }
+        return "$RELAY/fget?k=$k"
+    }
 
     fun downloadFile(code: String, url: String): ByteArray {
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             connectTimeout = 20000
             readTimeout = 120000
         }
-        return decryptBytes(code, conn.inputStream.use { it.readBytes() })
+        val d = JSONObject(conn.inputStream.bufferedReader().use { it.readText() }).optString("d")
+        if (d.isEmpty()) throw IllegalStateException("fichier expiré")
+        return decryptBytes(code, Base64.decode(d, Base64.NO_WRAP))
     }
 
     /** Envoie un message chiffré sur un canal (à appeler hors du fil principal). */
-    fun post(code: String, topic: String, json: JSONObject): Boolean = try {
-        val conn = (URL("$SERVER/$topic").openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            doOutput = true
-            connectTimeout = 15000
-            readTimeout = 15000
-            setRequestProperty("Content-Type", "text/plain")
-        }
-        conn.outputStream.use { it.write(encrypt(code, json.toString()).toByteArray()) }
-        val ok = conn.responseCode in 200..299
-        conn.disconnect()
-        ok
-    } catch (_: Exception) { false }
+    fun post(code: String, topic: String, json: JSONObject): Boolean =
+        call("pub", JSONObject().put("topic", topic).put("m", encrypt(code, json.toString()))) != null
 
     /** Envoie la position (à appeler hors du fil principal). */
     fun publish(c: Context, loc: Location?, sos: Boolean, kind: String = "pos") {
@@ -242,40 +263,25 @@ object Tracker {
         post(code, topic(code), json)
     }
 
-    /** Connexion maintenue : rend la main à chaque message reçu (ou à la coupure). Bloquant. */
-    fun listen(topic: String, since: String, active: () -> Boolean, onConn: (HttpURLConnection?) -> Unit, onMessage: () -> Unit) {
-        val conn = (URL("$SERVER/$topic/json?since=$since").openConnection() as HttpURLConnection).apply {
-            connectTimeout = 15000
-            readTimeout = 120000 // ntfy envoie un signe de vie toutes les ~45 s
-        }
-        onConn(conn)
-        try {
-            conn.inputStream.bufferedReader().use { r ->
-                while (active()) {
-                    val line = r.readLine() ?: break
-                    if (line.contains("\"event\":\"message\"")) onMessage()
-                }
-            }
-        } finally { try { conn.disconnect() } catch (_: Exception) {}; onConn(null) }
-    }
-
-    /** Messages reçus sur un canal : (identifiant ntfy, contenu déchiffré). */
+    /**
+     * Messages reçus sur un canal : (identifiant, contenu déchiffré).
+     * [since] : identifiant du dernier message déjà traité, ou durée (« 12h », « 1h », « 30s »).
+     */
     fun pollEvents(code: String, topic: String, since: String): List<Pair<String, JSONObject>> {
-        val out = mutableListOf<Pair<String, JSONObject>>()
-        val conn = (URL("$SERVER/$topic/json?poll=1&since=$since").openConnection() as HttpURLConnection).apply {
-            connectTimeout = 15000
-            readTimeout = 30000
+        val now = System.currentTimeMillis()
+        val after = since.toLongOrNull() ?: 0L
+        val window = if (after > 0) 12 * 3600_000L else {
+            val n = since.dropLast(1).toLongOrNull() ?: 12
+            when (since.lastOrNull()) { 'h' -> n * 3600_000L; 'm' -> n * 60_000L; 's' -> n * 1000L; else -> 12 * 3600_000L }
         }
-        val lines = conn.inputStream.bufferedReader().use { it.readLines() }
-        lines.forEach { line ->
+        val resp = call("poll", JSONObject().put("topic", topic).put("after", after).put("minT", now - window), 30000)
+            ?: throw java.io.IOException(lastError)
+        val out = mutableListOf<Pair<String, JSONObject>>()
+        val msgs = resp.optJSONArray("msgs") ?: return out
+        for (i in 0 until msgs.length()) {
             try {
-                val ev = JSONObject(line)
-                if (ev.optString("event") != "message") return@forEach
-                // Messages longs : ntfy les transforme en pièce jointe
-                val body = ev.optJSONObject("attachment")?.optString("url")?.takeIf { it.isNotEmpty() }?.let { url ->
-                    (URL(url).openConnection() as HttpURLConnection).inputStream.bufferedReader().use { it.readText() }
-                } ?: ev.optString("message")
-                decrypt(code, body.trim())?.let { out += ev.optString("id") to JSONObject(it) }
+                val ev = msgs.getJSONObject(i)
+                decrypt(code, ev.optString("m").trim())?.let { out += ev.optLong("id").toString() to JSONObject(it) }
             } catch (_: Exception) {}
         }
         return out
@@ -315,8 +321,6 @@ class TrackingService : Service() {
     private var pending: Location? = null
     private var locating = false
     private val polling = AtomicBoolean(false)
-    @Volatile private var streaming = false
-    @Volatile private var streamConn: java.net.HttpURLConnection? = null
 
     private val listener = object : LocationListener {
         override fun onLocationChanged(location: Location) = consider(location)
@@ -349,7 +353,6 @@ class TrackingService : Service() {
         updateListening()
         handler.post(ticker)
         scheduleWake()
-        startStream()
         try { registerReceiver(shutdown, android.content.IntentFilter(Intent.ACTION_SHUTDOWN)) } catch (_: Exception) {}
     }
 
@@ -364,8 +367,6 @@ class TrackingService : Service() {
     }
 
     override fun onDestroy() {
-        streaming = false
-        try { streamConn?.disconnect() } catch (_: Exception) {}
         handler.removeCallbacks(ticker)
         try { unregisterReceiver(shutdown) } catch (_: Exception) {}
         stopListening()
@@ -409,35 +410,6 @@ class TrackingService : Service() {
         if (polling.compareAndSet(false, true)) {
             Thread { try { Remote.pollCommands(app) } catch (_: Exception) {} finally { polling.set(false) } }.start()
         }
-    }
-
-    /**
-     * Écoute permanente du canal des commandes : « Faire sonner », « Localiser »… arrivent
-     * aussitôt, sans attendre le prochain réveil (limité à ~10 min quand le téléphone dort).
-     */
-    private fun startStream() {
-        if (streaming) return
-        streaming = true
-        Thread {
-            var wait = 5_000L
-            while (streaming) {
-                val app = applicationContext
-                try {
-                    if (Store.mode(app) == "child" && Store.trackingEnabled(app)) {
-                        val code = Store.trackingCode(app)
-                        val started = System.currentTimeMillis()
-                        Tracker.listen(Remote.cmdTopic(code), "30s", { streaming }, { streamConn = it }) {
-                            Wake.hold(app, 20_000L)
-                            pollNow()
-                        }
-                        if (System.currentTimeMillis() - started > 60_000L) wait = 5_000L
-                    } else wait = 30_000L
-                } catch (_: Exception) {}
-                if (!streaming) break
-                try { Thread.sleep(wait) } catch (_: InterruptedException) { break }
-                wait = (wait * 2).coerceAtMost(60_000L)
-            }
-        }.start()
     }
 
     /** Prochain réveil : dès que la position en attente peut partir, sinon toutes les 5 minutes. */

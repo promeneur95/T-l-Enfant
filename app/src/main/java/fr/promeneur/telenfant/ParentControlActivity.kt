@@ -74,7 +74,7 @@ class ParentControlActivity : Activity() {
         Thread {
             val ok = Remote.send(code(), cmd)
             runOnUiThread {
-                if (!quiet) toast(if (ok) "✅ Envoyé : appliqué sous une minute environ" else "❌ Envoi impossible (connexion ?)")
+                if (!quiet) toast(if (ok) "✅ Envoyé : appliqué sous une minute environ" else "❌ Envoi impossible : ${Tracker.lastError.ifBlank { "connexion ?" }}")
                 head.text = head.text.toString().substringBefore("\n⏳") + if (ok) "\n⏳ Mise à jour demandée au téléphone…" else ""
             }
         }.start()
@@ -91,6 +91,53 @@ class ParentControlActivity : Activity() {
                 if (t != renderedT) render()
             }
         }.start()
+    }
+
+    private var pendingSms: String? = null
+
+    /** Envoie une commande par SMS au téléphone de l'enfant (immédiat, même en veille ou sans internet). */
+    private fun smsCommand(text: String) {
+        val number = ParentStore.get(this, "child_number")
+        if (number.isBlank()) {
+            val field = EditText(this).apply {
+                hint = "Numéro du téléphone de l'enfant"
+                inputType = InputType.TYPE_CLASS_PHONE
+                textSize = 18f
+            }
+            AlertDialog.Builder(this).setTitle("Numéro du téléphone de l'enfant")
+                .setMessage("Il sert à envoyer les commandes par SMS. Il ne sera demandé qu'une fois.")
+                .setView(Ui.vertical(this, 16).apply { addView(field) })
+                .setPositiveButton("OK") { _, _ ->
+                    val n = field.text.toString().trim()
+                    if (n.filter { it.isDigit() }.length < 9) toast("Numéro incomplet")
+                    else { ParentStore.put(this, "child_number", n); smsCommand(text) }
+                }
+                .setNegativeButton("Annuler", null).show()
+            return
+        }
+        if (checkSelfPermission(android.Manifest.permission.SEND_SMS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            pendingSms = text
+            requestPermissions(arrayOf(android.Manifest.permission.SEND_SMS), 42)
+            return
+        }
+        try {
+            @Suppress("DEPRECATION")
+            val sm = if (android.os.Build.VERSION.SDK_INT >= 31) getSystemService(android.telephony.SmsManager::class.java)
+            else android.telephony.SmsManager.getDefault()
+            sm.sendTextMessage(number, null, text, null, null)
+            toast("✅ SMS « $text » envoyé au $number : réponse par SMS dans un instant")
+        } catch (e: Exception) {
+            toast("❌ SMS impossible : ${e.message ?: e.javaClass.simpleName}")
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != 42) return
+        val text = pendingSms ?: return
+        pendingSms = null
+        if (grantResults.firstOrNull() == android.content.pm.PackageManager.PERMISSION_GRANTED) smsCommand(text)
+        else toast("Autorisation SMS refusée : utilisez le 📖 Mémo des commandes par SMS")
     }
 
     /** Mémo des commandes par SMS : un appui prépare le SMS dans la messagerie du parent. */
@@ -168,14 +215,14 @@ class ParentControlActivity : Activity() {
         val row = Ui.horizontal(this)
         row.addView(Ui.button(this, "🔔 Faire sonner", Ui.RED, 16f) {
             AlertDialog.Builder(this).setMessage("Faire sonner fort le téléphone pendant 30 secondes (même en vibreur) ?")
-                .setPositiveButton("Sonner") { _, _ -> send(JSONObject().put("cmd", "ring")) }
+                .setPositiveButton("Sonner") { _, _ -> smsCommand("#sonne") }
                 .setNegativeButton("Annuler", null).show()
         }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginEnd = Ui.dp(this@ParentControlActivity, 4) })
-        row.addView(Ui.button(this, "📍 Localiser", Ui.BLUE, 16f) { send(JSONObject().put("cmd", "locate")) },
+        row.addView(Ui.button(this, "📍 Localiser", Ui.BLUE, 16f) { smsCommand("#position") },
             LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = Ui.dp(this@ParentControlActivity, 4) })
         body.addView(row)
         body.addView(Ui.button(this, "📖 Mémo des commandes par SMS", 0xFF00695C.toInt(), 16f) { smsMemo() }, full())
-        body.addView(Ui.text(this, "Pas de réponse aux boutons ci-dessus (téléphone en veille ou sans internet) ? Les commandes par SMS passent quand même.", 13f, Ui.GREY), full())
+        body.addView(Ui.text(this, "Ces deux boutons envoient un SMS au téléphone de l'enfant (effet immédiat, même en veille). La réponse arrive par SMS.", 13f, Ui.GREY), full())
         body.addView(Ui.button(this, "🔄 Rafraîchir l'état du téléphone", Ui.GREY, 15f) {
             send(JSONObject().put("cmd", "status"))
         }, full())
@@ -315,7 +362,7 @@ class ParentControlActivity : Activity() {
                 Thread {
                     val url = Tracker.uploadFile(code(), bytes)
                     runOnUiThread {
-                        if (url == null) toast("❌ Envoi du fichier impossible")
+                        if (url == null) toast("❌ Envoi du fichier impossible : ${Tracker.lastError.ifBlank { "connexion ?" }}")
                         else send(JSONObject().put("cmd", "ringtone").put("url", url).put("name", name).put("set", setNow.isChecked))
                     }
                 }.start()
