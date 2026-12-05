@@ -27,6 +27,7 @@ import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Base64
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -399,6 +400,7 @@ class TrackingService : Service() {
             Wake.hold(this, 45_000L)
             Locator.current(this, 30_000) { loc ->
                 locating = false
+                if (loc != null) try { Zones.check(this, loc) } catch (_: Exception) {}
                 send(loc)
             }
         }
@@ -417,6 +419,7 @@ class TrackingService : Service() {
     }
 
     private fun consider(loc: Location) {
+        try { Zones.check(this, loc) } catch (_: Exception) {}
         val now = System.currentTimeMillis()
         val prev = lastSent
         val moved = prev == null || prev.distanceTo(loc) >= MIN_DISTANCE
@@ -435,6 +438,54 @@ class TrackingService : Service() {
         pending = null
         Wake.hold(this, 20_000L)
         Thread { Tracker.publish(applicationContext, loc, sos = false) }.start()
+    }
+}
+
+/**
+ * Zones (maison, école…) créées sur le téléphone parent et transmises à celui de l'enfant,
+ * qui prévient alors lui-même les contacts SOS par SMS à chaque arrivée et départ, sans internet.
+ */
+object Zones {
+    fun parse(a: JSONArray?): List<Zone> = try {
+        (0 until (a?.length() ?: 0)).map {
+            val o = a!!.getJSONObject(it)
+            Zone(o.getString("n"), o.getDouble("lat"), o.getDouble("lon"), o.optInt("r", 150))
+        }
+    } catch (e: Exception) { emptyList() }
+
+    /** Empreinte identique sur les deux téléphones : le parent sait si l'enfant a bien reçu les zones. */
+    fun hash(list: List<Zone>): String = list.joinToString("|") {
+        "${it.name};${"%.5f".format(Locale.US, it.lat)};${"%.5f".format(Locale.US, it.lon)};${it.radius}"
+    }.hashCode().toString()
+
+    /** À chaque nouvelle position : SMS si l'enfant est entré dans une zone ou en est sorti. */
+    fun check(c: Context, loc: Location) {
+        val zones = Store.zones(c)
+        if (zones.isEmpty()) return
+        // Une position trop vague ou trop ancienne ne permet pas de conclure
+        if (loc.accuracy > 200f || (loc.time > 0 && System.currentTimeMillis() - loc.time > 3 * 60_000L)) return
+        fun dist(z: Zone): Float {
+            val d = FloatArray(1)
+            Location.distanceBetween(loc.latitude, loc.longitude, z.lat, z.lon, d)
+            return d[0]
+        }
+        val before = Store.currentZone(c)
+        // Marge à la sortie, pour ne pas alterner arrivée / départ en bordure de zone
+        val still = zones.firstOrNull { it.name == before && dist(it) <= it.radius + maxOf(60f, loc.accuracy) }
+        val now = still?.name ?: zones.filter { dist(it) <= it.radius }.minByOrNull { dist(it) }?.name ?: ""
+        if (now == before) return
+        Store.setCurrentZone(c, now)
+        // Première détermination après réception des zones : rien à signaler
+        if (before == null || !Store.alertsEnabled(c)) return
+        val parts = mutableListOf<String>()
+        if (before.isNotEmpty()) parts += "a quitte : $before"
+        if (now.isNotEmpty()) parts += "est arrive : $now"
+        if (parts.isEmpty()) return
+        val time = SimpleDateFormat("HH:mm", Locale.FRANCE).format(Date())
+        val text = "${Alerts.name(c)} ${parts.joinToString(" et ")} ($time)."
+        Wake.hold(c, 20_000L)
+        val app = c.applicationContext
+        Thread { Store.contacts(app).filter { it.sos }.forEach { SmsStore.send(app, it.number, text, visible = false) } }.start()
     }
 }
 

@@ -26,7 +26,10 @@ object Rules {
         val cal = Calendar.getInstance()
         val now = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
         if (Store.nightEnabled(c) && inRange(now, toMinutes(Store.nightStart(c)), toMinutes(Store.nightEnd(c)))) return Mode.NIGHT
-        if (Store.schoolEnabled(c) && cal.get(Calendar.DAY_OF_WEEK) in Store.schoolDays(c) &&
+        // Un parent peut forcer ou suspendre le mode école pour la journée (SMS « #ecole on / off »)
+        val override = Store.schoolOverride(c)
+        if (override == "on") return Mode.SCHOOL
+        if (override != "off" && Store.schoolEnabled(c) && cal.get(Calendar.DAY_OF_WEEK) in Store.schoolDays(c) &&
             inRange(now, toMinutes(Store.schoolStart(c)), toMinutes(Store.schoolEnd(c)))) return Mode.SCHOOL
         return Mode.NORMAL
     }
@@ -90,7 +93,8 @@ object Rules {
     }
 
     fun banner(c: Context): String? = when (mode(c)) {
-        Mode.SCHOOL -> "🏫 Mode école jusqu'à ${Store.schoolEnd(c)} : seuls tes parents et le SOS"
+        Mode.SCHOOL -> if (Store.schoolOverride(c) == "on") "🏫 Mode école activé par tes parents : seuls tes parents et le SOS"
+        else "🏫 Mode école jusqu'à ${Store.schoolEnd(c)} : seuls tes parents et le SOS"
         Mode.NIGHT -> "🌙 Mode nuit jusqu'à ${Store.nightEnd(c)} : les applis dorment"
         Mode.NORMAL -> null
     }

@@ -160,7 +160,10 @@ class CallService : InCallService() {
                 val refused = call.details.disconnectCause?.code == DisconnectCause.REJECTED
                 if (wasAnswered) Store.clearMissed(this, number)
                 // Ni décroché ni refusé par l'enfant : appel manqué, affiché sur l'accueil
-                else if (!refused && Store.addMissed(this, number)) SmsStore.changed(this)
+                else if (!refused && Store.addMissed(this, number)) {
+                    SmsStore.changed(this)
+                    SmsCommands.onMissedCall(this, number)
+                }
             }
         } catch (_: Exception) {}
         updateRinging()

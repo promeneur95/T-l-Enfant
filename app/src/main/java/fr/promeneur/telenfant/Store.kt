@@ -196,7 +196,34 @@ object Store {
         if (kept.size != list.size) saveMissed(c, kept)
     }
 
+    /** Envoi automatique de la position après des appels manqués : au plus une fois par quart d'heure et par contact. */
+    fun autoPositionDue(c: Context, key: String): Boolean {
+        val now = System.currentTimeMillis()
+        if (now - p(c).getLong("autopos_$key", 0) < 15 * 60_000L) return false
+        p(c).edit().putLong("autopos_$key", now).apply()
+        return true
+    }
+
+    // ---------- Zones (maison, école…) transmises par le téléphone parent ----------
+    fun zones(c: Context): List<Zone> = Zones.parse(try { JSONArray(p(c).getString("zones", "[]")) } catch (e: Exception) { null })
+
+    /** Nouvelles zones : la zone actuelle est à redéterminer (sans SMS la première fois). */
+    fun setZones(c: Context, json: String) = p(c).edit().putString("zones", json).remove("zone_now").apply()
+
+    /** Zone où se trouve le téléphone ("" = aucune), ou null si pas encore déterminée. */
+    fun currentZone(c: Context): String? = p(c).getString("zone_now", null)
+    fun setCurrentZone(c: Context, v: String) = p(c).edit().putString("zone_now", v).apply()
+
     // ---------- Plages horaires ----------
+    /** Mode école forcé ("on") ou suspendu ("off") par SMS d'un parent, pour la journée en cours seulement. */
+    fun schoolOverride(c: Context): String {
+        val v = p(c).getString("school_override", "") ?: ""
+        return if (v.substringAfter("|", "") == today()) v.substringBefore("|") else ""
+    }
+
+    fun setSchoolOverride(c: Context, v: String) =
+        p(c).edit().putString("school_override", if (v.isEmpty()) "" else "$v|${today()}").apply()
+
     fun schoolEnabled(c: Context) = p(c).getBoolean("school_on", false)
     fun schoolDays(c: Context): Set<Int> =
         (p(c).getString("school_days", "2,3,5,6") ?: "").split(",").mapNotNull { it.trim().toIntOrNull() }.toSet()

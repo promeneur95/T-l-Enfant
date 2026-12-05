@@ -24,13 +24,30 @@ data class Zone(val name: String, val lat: Double, val lon: Double, val radius: 
 object ParentStore {
     private fun p(c: Context) = c.applicationContext.getSharedPreferences("parent", Context.MODE_PRIVATE)
 
-    fun zones(c: Context): List<Zone> = try {
-        val a = JSONArray(p(c).getString("zones", "[]"))
-        (0 until a.length()).map {
-            val o = a.getJSONObject(it)
-            Zone(o.getString("n"), o.getDouble("lat"), o.getDouble("lon"), o.optInt("r", 150))
-        }
-    } catch (e: Exception) { emptyList() }
+    fun zones(c: Context): List<Zone> = Zones.parse(try { JSONArray(p(c).getString("zones", "[]")) } catch (e: Exception) { null })
+
+    /**
+     * Transmet les zones au téléphone de l'enfant, qui prévient alors par SMS à chaque arrivée et départ.
+     * Renvoyées tant que l'enfant n'a pas confirmé les avoir reçues (au plus toutes les 10 minutes).
+     */
+    fun syncZones(c: Context) {
+        val code = Store.parentCode(c)
+        if (code.isBlank()) return
+        val hash = Zones.hash(zones(c))
+        val childHash = lastStatus(c)?.optString("zh", "") ?: ""
+        if (childHash == hash) return
+        val now = System.currentTimeMillis()
+        val sent = get(c, "zones_sent") == hash
+        if (sent && (childHash.isEmpty() || now - getLong(c, "zones_sent_t") < 10 * 60_000L)) return
+        put(c, "zones_sent", hash)
+        putLong(c, "zones_sent_t", now)
+        val app = c.applicationContext
+        val json = zonesJson(app)
+        Thread {
+            val ok = try { Remote.send(code, JSONObject().put("cmd", "zones").put("zones", json)) } catch (e: Exception) { false }
+            if (!ok) put(app, "zones_sent", "")
+        }.start()
+    }
 
     fun saveZones(c: Context, list: List<Zone>) {
         val a = JSONArray()

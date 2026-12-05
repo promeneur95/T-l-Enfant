@@ -108,7 +108,7 @@ class ParentActivity : Activity() {
         box.addView(name); box.addView(radius)
         AlertDialog.Builder(this)
             .setTitle("Nouvelle zone")
-            .setMessage("Vous serez prévenu à chaque arrivée et départ.")
+            .setMessage("Vous serez prévenu à chaque arrivée et départ : notification ici, et SMS envoyé par le téléphone de l'enfant aux contacts SOS.")
             .setView(box)
             .setPositiveButton("Créer") { _, _ ->
                 val n = name.text.toString().trim().ifEmpty { "Zone" }
@@ -195,6 +195,7 @@ class ParentActivity : Activity() {
     private fun refresh() {
         val code = Store.parentCode(this)
         if (code.isBlank()) return
+        try { ParentStore.syncZones(this) } catch (_: Exception) {}
         Thread {
             val points = try { Tracker.poll(code, "12h") } catch (e: Exception) { null }
             runOnUiThread { show(points) }

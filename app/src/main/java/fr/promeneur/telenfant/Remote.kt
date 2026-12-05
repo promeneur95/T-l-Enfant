@@ -36,7 +36,8 @@ object Remote {
         var statusAsked = false
         events.forEach { (ntfyId, cmd) ->
             if (ntfyId.isNotEmpty()) Store.setLastCommandId(c, ntfyId)
-            if (System.currentTimeMillis() - cmd.optLong("t") > 2 * 3600_000L) return@forEach
+            // Une commande ancienne est ignorée, sauf la liste des zones (simple mise à niveau, sans effet immédiat)
+            if (cmd.optString("cmd") != "zones" && System.currentTimeMillis() - cmd.optLong("t") > 2 * 3600_000L) return@forEach
             if (Store.commandSeen(c, cmd.optString("id"))) return@forEach
             when (cmd.optString("cmd")) {
                 "ring" -> Handler(Looper.getMainLooper()).post { Ringer.ring(c, 30) }
@@ -78,6 +79,13 @@ object Remote {
                     changed = true
                 }
                 "camera" -> { Store.setCameraEnabled(c, cmd.optBoolean("on")); changed = true }
+                "zones" -> {
+                    val list = Zones.parse(cmd.optJSONArray("zones"))
+                    if (Zones.hash(list) != Zones.hash(Store.zones(c))) {
+                        Store.setZones(c, (cmd.optJSONArray("zones") ?: JSONArray()).toString())
+                    }
+                    changed = true
+                }
                 "ringtone" -> {
                     try {
                         val bytes = Tracker.downloadFile(code, cmd.optString("url"))
@@ -128,6 +136,7 @@ object Remote {
             .put("mode", Rules.mode(c).name)
             .put("cam", Store.cameraEnabled(c))
             .put("rt", Ringtones.currentTitle(c))
+            .put("zh", Zones.hash(Store.zones(c)))
             .put("contacts", contacts)
             .put("apps", apps)
             .put("journal", journal)
