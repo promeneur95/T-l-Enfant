@@ -242,6 +242,23 @@ object Tracker {
         post(code, topic(code), json)
     }
 
+    /** Connexion maintenue : rend la main à chaque message reçu (ou à la coupure). Bloquant. */
+    fun listen(topic: String, since: String, active: () -> Boolean, onConn: (HttpURLConnection?) -> Unit, onMessage: () -> Unit) {
+        val conn = (URL("$SERVER/$topic/json?since=$since").openConnection() as HttpURLConnection).apply {
+            connectTimeout = 15000
+            readTimeout = 120000 // ntfy envoie un signe de vie toutes les ~45 s
+        }
+        onConn(conn)
+        try {
+            conn.inputStream.bufferedReader().use { r ->
+                while (active()) {
+                    val line = r.readLine() ?: break
+                    if (line.contains("\"event\":\"message\"")) onMessage()
+                }
+            }
+        } finally { try { conn.disconnect() } catch (_: Exception) {}; onConn(null) }
+    }
+
     /** Messages reçus sur un canal : (identifiant ntfy, contenu déchiffré). */
     fun pollEvents(code: String, topic: String, since: String): List<Pair<String, JSONObject>> {
         val out = mutableListOf<Pair<String, JSONObject>>()
@@ -298,6 +315,8 @@ class TrackingService : Service() {
     private var pending: Location? = null
     private var locating = false
     private val polling = AtomicBoolean(false)
+    @Volatile private var streaming = false
+    @Volatile private var streamConn: java.net.HttpURLConnection? = null
 
     private val listener = object : LocationListener {
         override fun onLocationChanged(location: Location) = consider(location)
@@ -330,6 +349,7 @@ class TrackingService : Service() {
         updateListening()
         handler.post(ticker)
         scheduleWake()
+        startStream()
         try { registerReceiver(shutdown, android.content.IntentFilter(Intent.ACTION_SHUTDOWN)) } catch (_: Exception) {}
     }
 
@@ -344,6 +364,8 @@ class TrackingService : Service() {
     }
 
     override fun onDestroy() {
+        streaming = false
+        try { streamConn?.disconnect() } catch (_: Exception) {}
         handler.removeCallbacks(ticker)
         try { unregisterReceiver(shutdown) } catch (_: Exception) {}
         stopListening()
@@ -378,9 +400,44 @@ class TrackingService : Service() {
         checkBattery()
         if (!Store.trackingEnabled(app)) return
         flushPosition()
+        pollNow()
+    }
+
+    private fun pollNow() {
+        val app = applicationContext
+        if (!Store.trackingEnabled(app)) return
         if (polling.compareAndSet(false, true)) {
             Thread { try { Remote.pollCommands(app) } catch (_: Exception) {} finally { polling.set(false) } }.start()
         }
+    }
+
+    /**
+     * Écoute permanente du canal des commandes : « Faire sonner », « Localiser »… arrivent
+     * aussitôt, sans attendre le prochain réveil (limité à ~10 min quand le téléphone dort).
+     */
+    private fun startStream() {
+        if (streaming) return
+        streaming = true
+        Thread {
+            var wait = 5_000L
+            while (streaming) {
+                val app = applicationContext
+                try {
+                    if (Store.mode(app) == "child" && Store.trackingEnabled(app)) {
+                        val code = Store.trackingCode(app)
+                        val started = System.currentTimeMillis()
+                        Tracker.listen(Remote.cmdTopic(code), "30s", { streaming }, { streamConn = it }) {
+                            Wake.hold(app, 20_000L)
+                            pollNow()
+                        }
+                        if (System.currentTimeMillis() - started > 60_000L) wait = 5_000L
+                    } else wait = 30_000L
+                } catch (_: Exception) {}
+                if (!streaming) break
+                try { Thread.sleep(wait) } catch (_: InterruptedException) { break }
+                wait = (wait * 2).coerceAtMost(60_000L)
+            }
+        }.start()
     }
 
     /** Prochain réveil : dès que la position en attente peut partir, sinon toutes les 5 minutes. */

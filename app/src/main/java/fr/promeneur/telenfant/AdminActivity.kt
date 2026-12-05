@@ -235,6 +235,12 @@ class AdminActivity : Activity() {
             toast("Vérification…")
             Updater.check(this, silent = false) { toast(it) }
         }, full())
+        val pm = getSystemService(android.os.PowerManager::class.java)
+        if (pm?.isIgnoringBatteryOptimizations(packageName) != true) {
+            root.addView(Ui.button(this, "🔋 Autoriser l'appli à rester active (sonnerie immédiate)", Ui.BLUE) {
+                openOutside(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, android.net.Uri.parse("package:$packageName")))
+            }, full())
+        }
         root.addView(Ui.button(this, "⚙️ Ouvrir les Réglages (Wi-Fi, son…) 10 min", Ui.GREY) {
             openOutside(Intent(Settings.ACTION_SETTINGS))
         }, full())
