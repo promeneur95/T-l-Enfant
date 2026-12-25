@@ -1,0 +1,42 @@
+# CLAUDE.md — Tél Enfant
+
+> Contexte et mémoire du projet, versés dans Git le 25/12/2026 à partir de la mémoire de Claude, des conversations
+> de développement et du dépôt. À lire avant toute intervention ; à **tenir à jour** à chaque décision ou
+> changement important (le README décrit le fonctionnement, ce fichier garde le *pourquoi*, les règles et les pièges).
+> Aucun mot de passe, jeton ni clé ici : les identifiants vivent chiffrés sur les postes, dans les secrets GitHub
+> ou dans les fichiers `.env` des serveurs.
+
+## Objet
+
+Appli Android qui bride un téléphone (testée sur Samsung Galaxy A16) : l'enfant n'appelle et n'échange des SMS
+qu'avec une liste de numéros définie par le parent (numéros d'urgence toujours permis). L'appli devient
+**propriétaire de l'appareil** (Device Owner) par QR code d'installation, remplace l'accueil, le téléphone et la
+messagerie, en mode kiosque. Appli des parents associée. Release `v30`.
+
+**Dépôt public** : n'y mettre aucune donnée personnelle (numéros, noms, adresses, opérateur, positions) ni aucun
+secret ; la clé de signature est chiffrée (`app/release.jks.enc`), son mot de passe vit dans les secrets GitHub.
+
+## Décisions et raisons
+
+- Installation par QR code (Device Owner), sans ADB, protégée par un code admin ; bridage **réversible**, APK
+  modifiable et mis à jour.
+- Fonctions : MMS photo, thèmes au choix de l'enfant, bouton SOS (SMS avec position), suivi de position depuis
+  l'appli des parents, déblocage sélectif d'applis, appels manqués des contacts sur l'accueil, commandes par SMS
+  (ex. position, `#sonne`, `#diag` diagnostic réseau) avec mémo des commandes dans l'appli des parents.
+- Déc. 2026 : relais de données entre téléphones (positions, état, sonneries MP3) par son **n8n** au lieu de
+  ntfy.sh ; les SMS restent pour « Faire sonner » (action immédiate).
+
+## Contexte (projet personnel)
+
+- **Utilisateur** : Romuald Lemarchand (projet perso, hors activité du cabinet Stellaris Gestion). Répondre en
+  **français**, simplement ; il écrit court et teste lui-même sur son appareil.
+- Il veut recevoir l'appli **prête à installer** (APK ou installeur) compilée par **GitHub Actions** et publiée en
+  release, sans rien compiler sur son PC. Son PC est un Windows 11 **ARM64** (Snapdragon X2 Plus, 16 Go) ; une
+  version Windows doit donc être ARM64 (ou x64 + ARM64).
+- Git : commit et push quand il le demande. Jamais de secret dans le code (clés dans les réglages de l'appli ou
+  les secrets GitHub).
+
+## Sources de ce contexte
+
+Mémoire de Claude (compte claude.ai de Romuald), conversations de développement, README et historique Git du dépôt.
+Les conversations détaillées restent dans l'historique Claude de Romuald ; ce fichier en garde l'essentiel.
