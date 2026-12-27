@@ -291,4 +291,11 @@ object Store {
         p(c).edit().putString("cmd_seen", (seen.takeLast(50) + id).joinToString(",")).apply()
         return false
     }
+
+    // ---------- Serveur TURN (appel vidéo sur données mobiles) ----------
+    fun turnUrl(c: Context) = p(c).getString("turn_url", "") ?: ""
+    fun turnUser(c: Context) = p(c).getString("turn_user", "") ?: ""
+    fun turnPass(c: Context) = p(c).getString("turn_pass", "") ?: ""
+    fun setTurn(c: Context, url: String, user: String, pass: String) =
+        p(c).edit().putString("turn_url", url).putString("turn_user", user).putString("turn_pass", pass).apply()
 }

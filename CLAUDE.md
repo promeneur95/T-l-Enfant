@@ -29,6 +29,12 @@ secret ; la clé de signature est chiffrée (`app/release.jks.enc`), son mot de 
   zone n'est annoncé qu'après de nouveaux relevés concordants (1 pour une arrivée, 2 pour un départ, à une minute
   d'écart). Le téléphone de l'enfant décide seul et transmet la zone confirmée (`z`) ; le parent ne la recalcule plus.
   Règles dans `ZoneLogic.kt` (sans dépendance Android).
+- Déc. 2026 : appel vidéo bidirectionnel (micro + caméra des deux côtés), WebRTC (`io.getstream:stream-webrtc-android`),
+  signalisation via le relais n8n (topic `…v`), STUN Google + TURN optionnel (réglages Store `turn_*`). **Jamais discret par
+  principe** : refus assumé d'un accès micro/caméra caché (mouchard) ; côté enfant l'appel s'ouvre en plein écran avec
+  sonnerie forte (`VideoCallActivity`), déclenché par SMS `#appel` (contact SOS) ou commande relais `call`, lancé par
+  bouton « 📹 Appel vidéo » dans Piloter. CAMERA/RECORD_AUDIO auto-accordées en Device Owner (Policy) ; demandées à
+  l'exécution côté parent. Code dans `VideoCall.kt`. Pour un usage fiable en 4G↔4G, prévoir un serveur TURN (coturn) sur le VPS.
 
 ## Contexte (projet personnel)
 

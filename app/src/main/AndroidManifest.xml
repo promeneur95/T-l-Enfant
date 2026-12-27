@@ -3,6 +3,8 @@
 
     <uses-feature android:name="android.hardware.telephony" android:required="true" />
 
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.CALL_PHONE" />
     <uses-permission android:name="android.permission.READ_PHONE_STATE" />
     <uses-permission android:name="android.permission.ANSWER_PHONE_CALLS" />
@@ -124,6 +126,16 @@
             android:name=".AppsActivity"
             android:exported="false"
             android:screenOrientation="portrait" />
+
+        <!-- Appel vidéo (micro + caméra, toujours en plein écran et sonnerie, jamais discret) -->
+        <activity
+            android:name=".VideoCallActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTop"
+            android:screenOrientation="portrait"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true" />
 
         <activity
             android:name=".ParentControlActivity"

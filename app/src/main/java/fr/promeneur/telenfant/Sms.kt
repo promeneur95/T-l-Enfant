@@ -158,12 +158,13 @@ object SmsCommands {
     private val STATE = setOf("etat", "statut", "status", "batterie")
     private val HELP = setOf("aide", "help", "commandes")
     private val DIAG = setOf("diag", "diagnostic", "reseau", "internet", "test")
+    private val CALL = setOf("appel", "appelle", "video", "visio")
     private val ON = setOf("on", "oui", "active", "activer", "marche")
     private val OFF = setOf("off", "non", "stop", "fin", "suspend", "suspendre", "pause", "arret")
     private val AUTO = setOf("auto", "normal", "horaires")
-    private val STRICT = setOf("urgent", "ecole", "contact")
+    private val STRICT = setOf("urgent", "ecole", "contact", "appel")
 
-    private const val HELP_TEXT = "Commandes Tel Enfant :\n#position\n#sonne\n#etat\n#diag (test internet)\n#urgent votre message\n" +
+    private const val HELP_TEXT = "Commandes Tel Enfant :\n#position\n#sonne\n#etat\n#diag (test internet)\n#appel (appel video)\n#urgent votre message\n" +
         "#ecole on / #ecole off\n#contact Nom 0612345678"
 
     class Command(val name: String, val arg: String)
@@ -186,6 +187,7 @@ object SmsCommands {
             word in STATE && bare -> Command("etat", "")
             word in HELP && bare -> Command("aide", "")
             word in DIAG && bare -> Command("diag", "")
+            word in CALL && bare -> Command("appel", "")
             word == "urgent" -> Command("urgent", arg)
             word == "ecole" -> Command("ecole", plain(arg).trim('?', '!', '.', ' '))
             word == "contact" -> Command("contact", arg)
@@ -219,6 +221,7 @@ object SmsCommands {
                 }.start()
             }
             "aide" -> reply(app, sender, HELP_TEXT)
+            "appel" -> { Wake.hold(app, 60_000L); VideoCallActivity.ring(app) }
             "urgent" -> urgent(app, contact, sender, cmd.arg)
             "ecole" -> school(app, sender, cmd.arg)
             "contact" -> addContact(app, contact, sender, cmd.arg)
