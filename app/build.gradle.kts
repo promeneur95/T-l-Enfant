@@ -45,3 +45,8 @@ android {
         checkReleaseBuilds = false
     }
 }
+
+dependencies {
+    // Appel vidéo (WebRTC) — build Google maintenu par GetStream, sur Maven Central
+    implementation("io.getstream:stream-webrtc-android:1.3.8")
+}

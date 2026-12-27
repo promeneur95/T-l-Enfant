@@ -133,11 +133,30 @@ class ParentControlActivity : Activity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 43) {
+            if (grantResults.isNotEmpty() && grantResults.all { it == android.content.pm.PackageManager.PERMISSION_GRANTED }) startVideoCall()
+            else toast("Caméra, micro et SMS sont nécessaires pour l'appel vidéo")
+            return
+        }
         if (requestCode != 42) return
         val text = pendingSms ?: return
         pendingSms = null
         if (grantResults.firstOrNull() == android.content.pm.PackageManager.PERMISSION_GRANTED) smsCommand(text)
         else toast("Autorisation SMS refusée : utilisez le 📖 Mémo des commandes par SMS")
+    }
+
+    /** Lance un appel vidéo vers le téléphone de l'enfant (plein écran et sonnerie de son côté, jamais discret). */
+    private fun startVideoCall() {
+        val need = listOf(
+            android.Manifest.permission.CAMERA,
+            android.Manifest.permission.RECORD_AUDIO,
+            android.Manifest.permission.SEND_SMS,
+        ).filter { checkSelfPermission(it) != android.content.pm.PackageManager.PERMISSION_GRANTED }
+        if (need.isNotEmpty()) { requestPermissions(need.toTypedArray(), 43); return }
+        Thread { try { Remote.send(code(), JSONObject().put("cmd", "call")) } catch (_: Exception) {} }.start()
+        try {
+            startActivity(Intent(this, VideoCallActivity::class.java).putExtra(VideoCallActivity.EXTRA_MODE, VideoCallActivity.MODE_CALLER))
+        } catch (_: Exception) { toast("Appel impossible") }
     }
 
     /** Mémo des commandes par SMS : un appui prépare le SMS dans la messagerie du parent. */
@@ -178,6 +197,7 @@ class ParentControlActivity : Activity() {
         command("#aide", "Rappel des commandes", Ui.BLUE)
 
         group("Depuis un contact coché SOS uniquement")
+        command("#appel", "Appel vidéo : plein écran et sonnerie chez l'enfant", 0xFF6A1B9A.toInt())
         command("#urgent ", "+ votre message : plein écran avec sonnerie, SMS quand il est lu", 0xFF6A1B9A.toInt())
         command("#ecole off", "Suspend le mode école jusqu'au soir", 0xFF6A1B9A.toInt())
         command("#ecole on", "Active le mode école jusqu'au soir", 0xFF6A1B9A.toInt())
@@ -222,6 +242,7 @@ class ParentControlActivity : Activity() {
         row.addView(Ui.button(this, "📍 Localiser", Ui.BLUE, 16f) { smsCommand("#position") },
             LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = Ui.dp(this@ParentControlActivity, 4) })
         body.addView(row)
+        body.addView(Ui.button(this, "📹 Appel vidéo", 0xFF6A1B9A.toInt(), 16f) { startVideoCall() }, full())
         body.addView(Ui.button(this, "📖 Mémo des commandes par SMS", 0xFF00695C.toInt(), 16f) { smsMemo() }, full())
         body.addView(Ui.text(this, "Ces deux boutons envoient un SMS au téléphone de l'enfant (effet immédiat, même en veille). La réponse arrive par SMS.", 13f, Ui.GREY), full())
         body.addView(Ui.button(this, "🔄 Rafraîchir l'état du téléphone", Ui.GREY, 15f) {
