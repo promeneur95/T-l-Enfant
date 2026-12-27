@@ -32,9 +32,16 @@ secret ; la clé de signature est chiffrée (`app/release.jks.enc`), son mot de 
 - Déc. 2026 : appel vidéo bidirectionnel (micro + caméra des deux côtés), WebRTC (`io.getstream:stream-webrtc-android`),
   signalisation via le relais n8n (topic `…v`), STUN Google + TURN optionnel (réglages Store `turn_*`). **Jamais discret par
   principe** : refus assumé d'un accès micro/caméra caché (mouchard) ; côté enfant l'appel s'ouvre en plein écran avec
-  sonnerie forte (`VideoCallActivity`), déclenché par SMS `#appel` (contact SOS) ou commande relais `call`, lancé par
+  sonnerie forte (`VideoCallActivity`), déclenché par SMS `#appel` (contact SOS), lancé par
   bouton « 📹 Appel vidéo » dans Piloter. CAMERA/RECORD_AUDIO auto-accordées en Device Owner (Policy) ; demandées à
-  l'exécution côté parent. Code dans `VideoCall.kt`. Pour un usage fiable en 4G↔4G, prévoir un serveur TURN (coturn) sur le VPS.
+  l'exécution côté parent. Code dans `VideoCall.kt`. Pour un usage fiable en 4G↔4G, prévoir un serveur TURN (coturn) sur le VPS
+  (l'écran de réglage TURN reste à faire). Piège : chaque message d'appel porte un identifiant `call` ; ignorer ceux des essais
+  précédents (`CallLogic.kt`), sinon un ancien « end » coupe le nouvel appel. La raison d'une coupure est affichée.
+- Déc. 2026 : le bridage pose `DISALLOW_UNINSTALL_APPS` → impossible de désinstaller **quoi que ce soit** sur le téléphone de
+  l'enfant (ni une appli concurrente installée par erreur, ex. Qustodio). Menu parent → « Retirer une appli » : le propriétaire
+  de l'appareil lève le verrou et désinstalle en silence (`Policy.uninstall`, résultat via broadcast `UNINSTALL_ACTION`) ; repli
+  « Désactiver » = `setApplicationHidden` si l'appli résiste en tant qu'administrateur de l'appareil. Une appli tierce protégée
+  par son propre code parent peut demander de désactiver d'abord sa protection.
 
 ## Contexte (projet personnel)
 

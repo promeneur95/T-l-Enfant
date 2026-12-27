@@ -1,6 +1,7 @@
 package fr.promeneur.telenfant
 
 import android.Manifest
+import android.app.PendingIntent
 import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
 import android.content.Context
@@ -144,5 +145,36 @@ object Policy {
         safe("keyguard") { d.setKeyguardDisabled(a, false) }
         @Suppress("DEPRECATION")
         safe("owner") { d.clearDeviceOwnerApp(pkg) }
+    }
+
+    // ---------- Retrait d'une autre appli (ex. une appli concurrente installée par erreur) ----------
+    const val UNINSTALL_ACTION = "fr.promeneur.telenfant.UNINSTALL"
+
+    /** Lève ou remet le verrou « désinstallation interdite » (propriétaire de l'appareil uniquement). */
+    fun allowUninstall(c: Context, allow: Boolean) {
+        if (!isOwner(c)) return
+        safe("restriction-uninstall") {
+            if (allow) dpm(c).clearUserRestriction(admin(c), UserManager.DISALLOW_UNINSTALL_APPS)
+            else dpm(c).addUserRestriction(admin(c), UserManager.DISALLOW_UNINSTALL_APPS)
+        }
+    }
+
+    /** Désinstalle une appli en silence (le propriétaire de l'appareil passe outre le verrou). Résultat via [UNINSTALL_ACTION]. */
+    fun uninstall(c: Context, pkg: String) {
+        allowUninstall(c, true)
+        try {
+            val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+                (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
+            val sender = PendingIntent.getBroadcast(
+                c, pkg.hashCode(), Intent(UNINSTALL_ACTION).setPackage(c.packageName), flags
+            )
+            c.packageManager.packageInstaller.uninstall(pkg, sender.intentSender)
+        } catch (e: Exception) { Log.w(TAG, "uninstall $pkg : ${e.message}") }
+    }
+
+    /** Neutralise une appli sans la supprimer (secours si elle résiste en tant qu'administrateur). */
+    fun setHidden(c: Context, pkg: String, hidden: Boolean): Boolean {
+        if (!isOwner(c)) return false
+        return try { dpm(c).setApplicationHidden(admin(c), pkg, hidden) } catch (_: Exception) { false }
     }
 }
