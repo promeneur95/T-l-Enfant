@@ -298,4 +298,8 @@ object Store {
     fun turnPass(c: Context) = p(c).getString("turn_pass", "") ?: ""
     fun setTurn(c: Context, url: String, user: String, pass: String) =
         p(c).edit().putString("turn_url", url).putString("turn_user", user).putString("turn_pass", pass).apply()
+
+    // ---------- Filtrage web (DNS filtrant forcé) ----------
+    fun webDnsHost(c: Context) = p(c).getString("web_dns", "") ?: ""
+    fun setWebDnsHost(c: Context, v: String) = p(c).edit().putString("web_dns", v.trim()).apply()
 }

@@ -97,6 +97,24 @@ object Policy {
         // Appli téléphone et SMS par défaut
         if (Build.VERSION.SDK_INT >= 34) safe("dialer") { d.setDefaultDialerApplication(pkg) }
         safe("sms") { d.setDefaultSmsApplication(a, pkg) }
+
+        // Filtrage web : DNS filtrant forcé, non désactivable par l'enfant
+        val dns = Store.webDnsHost(c)
+        if (dns.isNotBlank()) safe("dns") { d.setGlobalPrivateDnsModeSpecifiedHost(a, dns) }
+    }
+
+    /** Active (ou retire, host vide) le DNS filtrant forcé ; renvoie un message pour le parent. */
+    fun applyWebFilter(c: Context, host: String): String {
+        if (!isOwner(c)) return "Propriétaire de l'appareil requis"
+        val d = dpm(c); val a = admin(c)
+        return try {
+            if (host.isBlank()) { d.setGlobalPrivateDnsModeOpportunistic(a); "Filtrage web désactivé" }
+            else when (d.setGlobalPrivateDnsModeSpecifiedHost(a, host)) {
+                DevicePolicyManager.PRIVATE_DNS_SET_NO_ERROR -> "Filtrage web activé"
+                DevicePolicyManager.PRIVATE_DNS_SET_ERROR_HOST_NOT_SERVING -> "Ce serveur DNS ne répond pas : vérifiez l'adresse."
+                else -> "Échec de l'activation du filtrage."
+            }
+        } catch (e: Exception) { "Adresse DNS invalide : ${e.message ?: e.javaClass.simpleName}" }
     }
 
     /** Applis ouvertes exceptionnellement par le parent (Réglages, Play Store…) pendant la pause du kiosque. */
@@ -143,6 +161,7 @@ object Policy {
         safe("home") { d.clearPackagePersistentPreferredActivities(a, pkg) }
         safe("locktask") { d.setLockTaskPackages(a, arrayOf()) }
         safe("keyguard") { d.setKeyguardDisabled(a, false) }
+        safe("dns") { d.setGlobalPrivateDnsModeOpportunistic(a) }
         @Suppress("DEPRECATION")
         safe("owner") { d.clearDeviceOwnerApp(pkg) }
     }

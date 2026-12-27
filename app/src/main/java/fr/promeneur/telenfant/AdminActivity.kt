@@ -258,6 +258,32 @@ class AdminActivity : Activity() {
             Store.resetBlocked(this); refresh()
         }, full())
 
+        section(root, "🌐 Filtrage web")
+        root.addView(Ui.text(this, "Impose un DNS filtrant que l'enfant ne peut pas désactiver : bloque les sites adultes et dangereux dans toutes les applis. Pour autoriser ou bloquer des sites précis, crée un compte NextDNS et colle son adresse (ex. abcdef.dns.nextdns.io) ; les listes (autorisés / bloqués) se gèrent sur nextdns.io.", 13f, Ui.GREY), full())
+        val dnsF = EditText(this).apply {
+            hint = "Adresse du DNS filtrant (DoT)"
+            textSize = 16f
+            setText(Store.webDnsHost(this@AdminActivity))
+        }
+        root.addView(dnsF, full())
+        val dnsRow = Ui.horizontal(this)
+        dnsRow.addView(Ui.button(this, "Cloudflare Familles", Ui.GREY, 13f) { dnsF.setText("family.cloudflare-dns.com") },
+            LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginEnd = Ui.dp(this@AdminActivity, 4) })
+        dnsRow.addView(Ui.button(this, "CleanBrowsing Famille", Ui.GREY, 13f) { dnsF.setText("family-filter-dns.cleanbrowsing.org") },
+            LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        root.addView(dnsRow, full())
+        root.addView(Ui.button(this, "Activer le filtrage web", Ui.GREEN) {
+            val host = dnsF.text.toString().trim()
+            if (host.isEmpty()) { toast("Choisissez un fournisseur ou collez une adresse"); return@button }
+            Store.setWebDnsHost(this, host)
+            toast(Policy.applyWebFilter(this, host))
+        }, full())
+        root.addView(Ui.button(this, "Désactiver le filtrage web", Ui.GREY) {
+            Store.setWebDnsHost(this, "")
+            dnsF.setText("")
+            toast(Policy.applyWebFilter(this, ""))
+        }, full())
+
         section(root, "🧹 Retirer une appli")
         root.addView(Ui.button(this, "Retirer une appli installée (ex. Qustodio)", Ui.BLUE) { removeAppDialog() }, full())
         root.addView(Ui.text(this, "Le bridage interdit normalement toute désinstallation. Ce bouton retire une appli choisie sans défaire le bridage. Si elle résiste (administrateur de l'appareil), « Désactiver » la neutralise.", 13f, Ui.GREY), full())

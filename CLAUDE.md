@@ -42,6 +42,12 @@ secret ; la clé de signature est chiffrée (`app/release.jks.enc`), son mot de 
   de l'appareil lève le verrou et désinstalle en silence (`Policy.uninstall`, résultat via broadcast `UNINSTALL_ACTION`) ; repli
   « Désactiver » = `setApplicationHidden` si l'appli résiste en tant qu'administrateur de l'appareil. Une appli tierce protégée
   par son propre code parent peut demander de désactiver d'abord sa protection.
+- Déc. 2026 : filtrage web par **DNS filtrant forcé** (pas de base maison). Device Owner impose un Private DNS (DoT) non
+  désactivable : `setGlobalPrivateDnsModeSpecifiedHost` (`Policy.applyWebFilter`, hôte dans Store `web_dns`, réappliqué dans
+  `apply()`, levé dans `release()`). Menu parent → « 🌐 Filtrage web » : presets Cloudflare Familles / CleanBrowsing, ou adresse
+  NextDNS (`<id>.dns.nextdns.io`). **Autoriser/bloquer des sites précis = listes gérées chez le fournisseur (NextDNS), pas dans
+  l'appli** ; Cloudflare/CleanBrowsing = catégories fixes, sans liste perso. Limite : un navigateur à DoH intégré (Chrome, Firefox)
+  contourne le DNS système → n'autoriser qu'un navigateur qui respecte le DNS. SafeSearch/YouTube restreint = via le fournisseur DNS.
 
 ## Contexte (projet personnel)
 
