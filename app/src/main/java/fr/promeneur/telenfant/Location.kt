@@ -20,7 +20,6 @@ import android.location.LocationManager
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
-import android.os.CancellationSignal
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -55,35 +54,52 @@ object Locator {
         }.maxByOrNull { it.time }
     }
 
-    /** Position actuelle (meilleure obtenue avant le délai), sinon dernière connue. */
+    /** Âge réel d'une position (insensible aux changements d'heure). */
+    fun ageMs(loc: Location) = (SystemClock.elapsedRealtimeNanos() - loc.elapsedRealtimeNanos) / 1_000_000L
+
+    /**
+     * Position actuelle : écoute toutes les sources et garde la plus précise. S'arrête dès 20 m de précision,
+     * après 15 s si l'on a 50 m, sinon au bout du délai. À défaut, dernière position connue.
+     */
     @SuppressLint("MissingPermission")
     fun current(c: Context, timeoutMs: Long, cb: (Location?) -> Unit) {
         val main = Handler(Looper.getMainLooper())
-        if (!hasPermission(c)) { main.post { cb(null) }; return }
         val lm = c.getSystemService(LocationManager::class.java)
-        var best: Location? = null
-        var done = false
-        fun finish() {
-            if (done) return
-            done = true
-            cb(best ?: lastKnown(c))
-        }
-        if (lm != null && Build.VERSION.SDK_INT >= 30) {
-            val providers = lm.getProviders(true)
-            providers.forEach { p ->
-                try {
-                    lm.getCurrentLocation(p, CancellationSignal(), c.mainExecutor) { loc ->
-                        if (loc != null && (best == null || loc.accuracy < best!!.accuracy)) best = loc
-                        if (loc != null && loc.accuracy <= 50f) finish()
-                    }
-                } catch (_: Exception) {}
+        if (!hasPermission(c) || lm == null) { main.post { cb(null) }; return }
+        main.post {
+            var best: Location? = null
+            var done = false
+            var settled = false
+            var listener: LocationListener? = null
+            fun finish() {
+                if (done) return
+                done = true
+                listener?.let { try { lm.removeUpdates(it) } catch (_: Exception) {} }
+                cb(best ?: lastKnown(c))
             }
-            if (providers.isEmpty()) { main.post { finish() }; return }
-        } else {
-            main.post { finish() }
-            return
+            fun goodEnough() = best?.let { it.accuracy <= 20f || (settled && it.accuracy <= 50f) } == true
+            val l = object : LocationListener {
+                override fun onLocationChanged(location: Location) {
+                    // Une position gardée en mémoire par le système n'est pas la position actuelle
+                    if (done || !location.hasAccuracy() || ageMs(location) > 20_000L) return
+                    if (best.let { it == null || location.accuracy <= it.accuracy }) best = location
+                    if (goodEnough()) finish()
+                }
+                override fun onProviderEnabled(provider: String) {}
+                override fun onProviderDisabled(provider: String) {}
+                @Deprecated("Deprecated in Java")
+                override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
+            }
+            listener = l
+            val started = lm.getProviders(true).count { p ->
+                try { lm.requestLocationUpdates(p, 1_000L, 0f, l, Looper.getMainLooper()); true } catch (_: Exception) { false }
+            }
+            if (started == 0) finish()
+            else {
+                main.postDelayed({ settled = true; if (goodEnough()) finish() }, 15_000L)
+                main.postDelayed({ finish() }, timeoutMs)
+            }
         }
-        main.postDelayed({ finish() }, timeoutMs)
     }
 
     @Suppress("DEPRECATION")
@@ -255,6 +271,8 @@ object Tracker {
             .put("t", System.currentTimeMillis())
             .put("bat", Locator.battery(c))
             .put("sos", sos)
+        // Zone confirmée par ce téléphone : le téléphone parent s'y fie au lieu de la recalculer
+        Store.currentZone(c)?.let { json.put("z", it) }
         if (loc != null) {
             json.put("lat", loc.latitude).put("lon", loc.longitude).put("acc", loc.accuracy.toDouble())
             // Heure réelle du relevé : une ancienne position ne doit pas passer pour une position fraîche
@@ -320,6 +338,8 @@ class TrackingService : Service() {
     /** Dernière position reçue mais pas encore envoyée (intervalle minimal non écoulé). */
     private var pending: Location? = null
     private var locating = false
+    /** Dernière position retenue, pour écarter les relevés nettement moins bons qui la suivent. */
+    private var lastFix: Location? = null
     private val polling = AtomicBoolean(false)
 
     private val listener = object : LocationListener {
@@ -448,6 +468,9 @@ class TrackingService : Service() {
     }
 
     private fun consider(loc: Location) {
+        if (!loc.hasAccuracy() || loc.accuracy > ZoneLogic.MAX_ACCURACY) return
+        if (lastFix?.let { ZoneLogic.isWorse(it.accuracy, it.time, loc.accuracy, loc.time) } == true) return
+        lastFix = loc
         try { Zones.check(this, loc) } catch (_: Exception) {}
         val now = System.currentTimeMillis()
         val prev = lastSent
@@ -487,23 +510,69 @@ object Zones {
         "${it.name};${"%.5f".format(Locale.US, it.lat)};${"%.5f".format(Locale.US, it.lon)};${it.radius}"
     }.hashCode().toString()
 
-    /** À chaque nouvelle position : SMS si l'enfant est entré dans une zone ou en est sorti. */
-    fun check(c: Context, loc: Location) {
-        val zones = Store.zones(c)
-        if (zones.isEmpty()) return
-        // Une position trop vague ou trop ancienne ne permet pas de conclure
-        if (loc.accuracy > 200f || (loc.time > 0 && System.currentTimeMillis() - loc.time > 3 * 60_000L)) return
-        fun dist(z: Zone): Float {
+    private const val CONFIRM_DELAY = 60_000L
+    private const val MAX_TRIES = 4
+
+    /** Changement de zone vu une fois, en cours de vérification (fil principal uniquement). */
+    private var candidate: String? = null
+    private var confirmed = 0
+    private var tries = 0
+    private var checking = false
+
+    private fun zoneAt(c: Context, loc: Location): String? {
+        if (!loc.hasAccuracy() || Locator.ageMs(loc) > 3 * 60_000L) return null
+        return ZoneLogic.decide(Store.currentZone(c), Store.zones(c).map {
             val d = FloatArray(1)
-            Location.distanceBetween(loc.latitude, loc.longitude, z.lat, z.lon, d)
-            return d[0]
+            Location.distanceBetween(loc.latitude, loc.longitude, it.lat, it.lon, d)
+            ZoneLogic.Near(it.name, d[0], it.radius)
+        }, loc.accuracy)
+    }
+
+    /**
+     * À chaque nouvelle position : si l'enfant semble avoir changé de zone, on vérifie avec de nouveaux relevés
+     * avant de prévenir. Une position isolée et fausse ne déclenche donc plus d'alerte.
+     */
+    fun check(c: Context, loc: Location) {
+        val app = c.applicationContext
+        if (checking || Store.zones(app).isEmpty()) return
+        val now = zoneAt(app, loc) ?: return
+        if (now == Store.currentZone(app)) return
+        candidate = now
+        confirmed = 0
+        tries = 0
+        checking = true
+        verifyLater(app)
+    }
+
+    private fun verifyLater(app: Context) {
+        Wake.hold(app, CONFIRM_DELAY + 45_000L)
+        Handler(Looper.getMainLooper()).postDelayed({
+            Locator.current(app, 30_000L) { loc ->
+                try { verify(app, loc) } catch (_: Exception) { checking = false }
+            }
+        }, CONFIRM_DELAY)
+    }
+
+    private fun verify(app: Context, loc: Location?) {
+        tries++
+        val now = loc?.let { zoneAt(app, it) }
+        when {
+            now != null && now != candidate -> { checking = false; return } // fausse alerte
+            now != null -> confirmed++
         }
+        if (confirmed >= ZoneLogic.confirmations(candidate ?: "")) {
+            checking = false
+            commit(app, candidate ?: "", loc)
+        } else if (tries < MAX_TRIES) verifyLater(app)
+        else checking = false // toujours incertain : la prochaine position relancera la vérification
+    }
+
+    private fun commit(c: Context, now: String, loc: Location?) {
         val before = Store.currentZone(c)
-        // Marge à la sortie, pour ne pas alterner arrivée / départ en bordure de zone
-        val still = zones.firstOrNull { it.name == before && dist(it) <= it.radius + maxOf(60f, loc.accuracy) }
-        val now = still?.name ?: zones.filter { dist(it) <= it.radius }.minByOrNull { dist(it) }?.name ?: ""
         if (now == before) return
         Store.setCurrentZone(c, now)
+        Wake.hold(c, 20_000L)
+        Thread { try { Tracker.publish(c, loc, sos = false) } catch (_: Exception) {} }.start()
         // Première détermination après réception des zones : rien à signaler
         if (before == null || !Store.alertsEnabled(c)) return
         val parts = mutableListOf<String>()
@@ -512,9 +581,7 @@ object Zones {
         if (parts.isEmpty()) return
         val time = SimpleDateFormat("HH:mm", Locale.FRANCE).format(Date())
         val text = "${Alerts.name(c)} ${parts.joinToString(" et ")} ($time)."
-        Wake.hold(c, 20_000L)
-        val app = c.applicationContext
-        Thread { Store.contacts(app).filter { it.sos }.forEach { SmsStore.send(app, it.number, text, visible = false) } }.start()
+        Thread { Store.contacts(c).filter { it.sos }.forEach { SmsStore.send(c, it.number, text, visible = false) } }.start()
     }
 }
 
@@ -539,6 +606,7 @@ class ShutdownReceiver : android.content.BroadcastReceiver() {
 /** Garde le téléphone éveillé le temps d'un travail, et programme le prochain réveil du service gardien. */
 object Wake {
     private var lock: PowerManager.WakeLock? = null
+    private var heldUntil = 0L
 
     @Synchronized
     fun hold(c: Context, ms: Long) {
@@ -546,7 +614,10 @@ object Wake {
             val l = lock ?: c.applicationContext.getSystemService(PowerManager::class.java)
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "telenfant:travail")
                 .also { it.setReferenceCounted(false); lock = it }
-            l.acquire(ms)
+            // Une demande courte ne doit pas écourter une demande plus longue déjà en cours
+            val now = SystemClock.elapsedRealtime()
+            heldUntil = maxOf(heldUntil, now + ms)
+            l.acquire(heldUntil - now)
         } catch (_: Exception) {}
     }
 
