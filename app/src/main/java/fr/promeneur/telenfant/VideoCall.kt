@@ -107,11 +107,11 @@ class CallSignaling(private val code: String, private val myRole: String) {
 
     fun send(msg: JSONObject) {
         msg.put("from", myRole)
-        io.execute { try { Tracker.post(code, topic, msg) } catch (_: Exception) {} }
+        try { io.execute { try { Tracker.post(code, topic, msg) } catch (_: Exception) {} } } catch (_: Exception) {}
     }
 
-    /** Boucle de lecture (toutes les ~1,2 s) ; [onMsg] est appelé sur le fil principal. */
-    fun start(onMsg: (JSONObject) -> Unit) {
+    /** Boucle de lecture (toutes les ~1,2 s) ; [onBatch] reçoit chaque lot, dans l'ordre, sur le fil principal. */
+    fun start(onBatch: (List<JSONObject>) -> Unit) {
         if (running) return
         running = true
         val main = Handler(Looper.getMainLooper())
@@ -119,18 +119,18 @@ class CallSignaling(private val code: String, private val myRole: String) {
             while (running) {
                 try {
                     val events = Tracker.pollEvents(code, topic, since)
-                    for ((id, m) in events) {
-                        if (id.isNotEmpty()) since = id
-                        if (m.optString("from") == myRole) continue
-                        main.post { if (running) onMsg(m) }
-                    }
+                        .sortedBy { it.first.toLongOrNull() ?: 0L }
+                    events.lastOrNull()?.first?.takeIf { it.isNotEmpty() }?.let { since = it }
+                    val batch = events.map { it.second }.filter { it.optString("from") != myRole }
+                    if (batch.isNotEmpty()) main.post { if (running) onBatch(batch) }
                 } catch (_: Exception) {}
                 try { Thread.sleep(1200) } catch (_: InterruptedException) { break }
             }
         }.start()
     }
 
-    fun stop() { running = false }
+    /** Arrête la lecture ; les messages déjà en file (« end ») partent quand même. */
+    fun stop() { running = false; io.shutdown() }
 }
 
 class VideoCallActivity : Activity() {
@@ -170,7 +170,13 @@ class VideoCallActivity : Activity() {
     private lateinit var status: TextView
 
     private var callId = ""
+    /** Description distante demandée, puis réellement appliquée (avant cela, WebRTC rejette les candidats ICE). */
+    private var remoteAsked = false
     private var remoteSet = false
+    private var released = false
+    private var setupError = ""
+    private var cameraError = ""
+    private var iceState = ""
     private var ended = false
     private var connected = false
     private val pendingIce = ArrayList<IceCandidate>()
@@ -195,15 +201,26 @@ class VideoCallActivity : Activity() {
         signaling = CallSignaling(code, if (mode == MODE_CALLER) "p" else "e")
         callId = if (mode == MODE_CALLER) System.currentTimeMillis().toString() else ""
 
-        if (!setupWebRtc()) { toast("Caméra/micro indisponible"); finish(); return }
-        signaling.start { onSignal(it) }
+        if (!setupWebRtc()) { end("Appel vidéo impossible à démarrer : $setupError"); return }
+        if (mode == MODE_CALLER && !wakeChildBySms()) return
+        signaling.start { onBatch(it) }
+        if (mode == MODE_CALLER) createOffer()
+        // Délai de garde : SMS, réveil du téléphone puis mise en relation
+        main.postDelayed({ if (!connected && !ended) end(noAnswerReason()) }, 75_000L)
+    }
 
-        if (mode == MODE_CALLER) {
-            wakeChildBySms()
-            createOffer()
-        }
-        // Délai de garde : sans connexion au bout de 45 s, on abandonne proprement
-        main.postDelayed({ if (!connected && !ended) { toast("Pas de réponse"); hangUp() } }, 45_000L)
+    private fun noAnswerReason() = when {
+        !remoteAsked && mode == MODE_CALLER ->
+            "Le téléphone de l'enfant n'a pas répondu (SMS #appel non reçu, numéro non coché SOS, ou pas d'internet)."
+        !remoteAsked -> "Aucun appel reçu du téléphone parent."
+        else -> "Les deux téléphones se sont trouvés, mais la liaison directe n'a pas pu s'établir ($iceState)."
+    }
+
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        CallNotifier.clear(this)
+        // Appel précédent déjà terminé mais encore affiché : on repart sur le nouveau
+        if (ended && mode == MODE_CALLEE) recreate()
     }
 
     private fun buildUi(initial: String) {
@@ -274,9 +291,9 @@ class VideoCallActivity : Activity() {
                 sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
                 continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
             }
-            pc = f.createPeerConnection(cfg, pcObserver) ?: return false
+            pc = f.createPeerConnection(cfg, pcObserver) ?: run { setupError = "connexion WebRTC refusée"; return false }
 
-            val cap = createCapturer() ?: return false
+            val cap = createCapturer() ?: run { setupError = "aucune caméra accessible"; return false }
             capturer = cap
             val helper = SurfaceTextureHelper.create("capture", egl.eglBaseContext); surfaceHelper = helper
             val vs = f.createVideoSource(false); videoSource = vs
@@ -291,7 +308,9 @@ class VideoCallActivity : Activity() {
             val am = getSystemService(AudioManager::class.java)
             try { am?.mode = AudioManager.MODE_IN_COMMUNICATION; am?.isSpeakerphoneOn = true } catch (_: Exception) {}
             return true
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
+            // Throwable : une bibliothèque native absente n'est pas une Exception
+            setupError = e.javaClass.simpleName + (e.message?.let { " : $it" } ?: "")
             return false
         }
     }
@@ -299,9 +318,22 @@ class VideoCallActivity : Activity() {
     private fun createCapturer(): VideoCapturer? {
         val en = Camera2Enumerator(this)
         val names = en.deviceNames
-        names.firstOrNull { en.isFrontFacing(it) }?.let { return en.createCapturer(it, null) }
-        names.firstOrNull()?.let { return en.createCapturer(it, null) }
+        names.firstOrNull { en.isFrontFacing(it) }?.let { return en.createCapturer(it, cameraEvents) }
+        names.firstOrNull()?.let { return en.createCapturer(it, cameraEvents) }
         return null
+    }
+
+    /** Caméra bloquée ou prise par une autre appli : l'appel continue avec le son, et on le dit. */
+    private val cameraEvents = object : CameraVideoCapturer.CameraEventsHandler {
+        private fun report(e: String) = main.post {
+            if (!ended) { cameraError = e; status.visibility = android.view.View.VISIBLE; status.text = "⚠️ Caméra indisponible : $e" }
+        }
+        override fun onCameraError(e: String?) { report(e ?: "erreur") }
+        override fun onCameraDisconnected() { report("prise par une autre appli") }
+        override fun onCameraFreezed(e: String?) { report(e ?: "figée") }
+        override fun onCameraOpening(name: String?) {}
+        override fun onFirstFrameAvailable() {}
+        override fun onCameraClosed() {}
     }
 
     private fun switchCamera() {
@@ -321,11 +353,13 @@ class VideoCallActivity : Activity() {
         }
         override fun onIceConnectionChange(s: PeerConnection.IceConnectionState?) {
             main.post {
+                if (ended) return@post
+                iceState = s?.name ?: ""
                 when (s) {
                     PeerConnection.IceConnectionState.CONNECTED,
                     PeerConnection.IceConnectionState.COMPLETED -> onConnected()
                     PeerConnection.IceConnectionState.FAILED,
-                    PeerConnection.IceConnectionState.CLOSED -> if (connected) hangUp()
+                    PeerConnection.IceConnectionState.CLOSED -> if (connected) end("Liaison perdue entre les deux téléphones.")
                     PeerConnection.IceConnectionState.DISCONNECTED -> status.text = "Reconnexion…"
                     else -> {}
                 }
@@ -345,16 +379,18 @@ class VideoCallActivity : Activity() {
         if (connected) return
         connected = true
         try { Ringer.stop() } catch (_: Exception) {}
-        status.text = "📹 En communication"
-        main.postDelayed({ if (connected) status.visibility = android.view.View.GONE }, 3000)
+        if (cameraError.isNotEmpty()) return
+        status.text = "📹 En communication : caméra et micro actifs"
+        // Le bandeau reste affiché chez l'enfant pendant tout l'appel
+        if (mode == MODE_CALLER) main.postDelayed({ if (connected && !ended && cameraError.isEmpty()) status.visibility = android.view.View.GONE }, 3000)
     }
 
     // ---------- Échange SDP ----------
     private open inner class Sdp : SdpObserver {
         override fun onCreateSuccess(d: SessionDescription?) {}
         override fun onSetSuccess() {}
-        override fun onCreateFailure(e: String?) {}
-        override fun onSetFailure(e: String?) {}
+        override fun onCreateFailure(e: String?) { main.post { end("Négociation impossible : $e") } }
+        override fun onSetFailure(e: String?) { main.post { end("Négociation refusée : $e") } }
     }
 
     private fun createOffer() {
@@ -377,65 +413,95 @@ class VideoCallActivity : Activity() {
         }, MediaConstraints())
     }
 
+    /** Ne garde que les messages de l'appel en cours : un « end » ou une offre d'un essai précédent est ignoré. */
+    private fun onBatch(batch: List<JSONObject>) {
+        if (ended) return
+        if (mode == MODE_CALLEE) {
+            if (callId.isEmpty()) {
+                callId = CallLogic.pick(batch.map { CallLogic.Msg(it.optString("t"), it.optString("call")) }) ?: return
+            } else if (batch.any { it.optString("t") == "offer" && CallLogic.newer(callId, it.optString("call")) }) {
+                recreate() // le parent a rappelé
+                return
+            }
+        }
+        batch.filter { it.optString("call") == callId }.forEach { onSignal(it) }
+    }
+
     private fun onSignal(m: JSONObject) {
         if (ended) return
         when (m.optString("t")) {
-            "offer" -> if (mode == MODE_CALLEE && !remoteSet) {
-                callId = m.optString("call")
-                remoteSet = true
+            "offer" -> if (mode == MODE_CALLEE && !remoteAsked) {
+                remoteAsked = true
                 pc?.setRemoteDescription(object : Sdp() {
-                    override fun onSetSuccess() { main.post { drainIce(); createAnswer() } }
+                    override fun onSetSuccess() { main.post { if (!ended) { drainIce(); createAnswer() } } }
                 }, SessionDescription(SessionDescription.Type.OFFER, m.optString("sdp")))
             }
-            "answer" -> if (mode == MODE_CALLER && !remoteSet) {
-                remoteSet = true
+            "answer" -> if (mode == MODE_CALLER && !remoteAsked) {
+                remoteAsked = true
+                status.text = "Téléphone trouvé, connexion…"
                 pc?.setRemoteDescription(object : Sdp() {
-                    override fun onSetSuccess() { main.post { drainIce() } }
+                    override fun onSetSuccess() { main.post { if (!ended) drainIce() } }
                 }, SessionDescription(SessionDescription.Type.ANSWER, m.optString("sdp")))
             }
             "ice" -> {
                 val ice = IceCandidate(m.optString("mid"), m.optInt("idx"), m.optString("cand"))
                 if (remoteSet) pc?.addIceCandidate(ice) else pendingIce.add(ice)
             }
-            "end" -> { toast("Appel terminé"); hangUp() }
+            "end" -> end(m.optString("why").let { if (it.isEmpty()) "Appel terminé par l'autre téléphone." else "Arrêté par l'autre téléphone. $it" }, tell = false)
         }
     }
 
     private fun drainIce() {
+        remoteSet = true
         pendingIce.forEach { try { pc?.addIceCandidate(it) } catch (_: Exception) {} }
         pendingIce.clear()
     }
 
     // ---------- Fin ----------
-    private fun wakeChildBySms() {
+    private fun wakeChildBySms(): Boolean {
         val number = ParentStore.get(this, "child_number")
-        if (number.isBlank()) { toast("Numéro du téléphone de l'enfant manquant (voir Piloter → Mémo)"); return }
-        if (checkSelfPermission(android.Manifest.permission.SEND_SMS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-            toast("Autorisation SMS nécessaire pour appeler"); return
-        }
-        try {
+        if (number.isBlank()) { end("Numéro du téléphone de l'enfant manquant : saisissez-le dans Piloter → Mémo."); return false }
+        return try {
             @Suppress("DEPRECATION")
             val sm = if (android.os.Build.VERSION.SDK_INT >= 31) getSystemService(android.telephony.SmsManager::class.java)
             else android.telephony.SmsManager.getDefault()
             sm.sendTextMessage(number, null, "#appel", null, null)
-        } catch (_: Exception) {}
+            true
+        } catch (e: Exception) { end("SMS #appel impossible : ${e.message ?: e.javaClass.simpleName}"); false }
+    }
+
+    /** Termine l'appel en laissant la raison à l'écran (et chez l'autre si [tell]) au lieu de se fermer sans rien dire. */
+    private fun end(reason: String, tell: Boolean = true) {
+        if (ended) return
+        ended = true
+        if (tell) signaling.send(JSONObject().put("t", "end").put("call", callId).put("why", reason))
+        releaseAll()
+        status.visibility = android.view.View.VISIBLE
+        status.text = reason
+        if (mode == MODE_CALLEE) main.postDelayed({ finish() }, 8_000L)
     }
 
     private fun hangUp() {
-        if (!ended) { try { signaling.send(JSONObject().put("t", "end").put("call", callId)) } catch (_: Exception) {} }
+        if (!ended) {
+            ended = true
+            signaling.send(JSONObject().put("t", "end").put("call", callId))
+        }
         finish()
     }
 
-    override fun onDestroy() {
-        ended = true
-        try { signaling.stop() } catch (_: Exception) {}
+    /** Coupe caméra, micro et liaison (une seule fois). */
+    private fun releaseAll() {
+        if (released) return
+        released = true
+        main.removeCallbacksAndMessages(null)
+        if (::signaling.isInitialized) signaling.stop()
         try { Ringer.stop() } catch (_: Exception) {}
-        CallNotifier.clear(this)
         try { capturer?.stopCapture() } catch (_: Exception) {}
         try { capturer?.dispose() } catch (_: Exception) {}
-        try { surfaceHelper?.dispose() } catch (_: Exception) {}
-        try { pc?.close(); pc?.dispose() } catch (_: Exception) {}
+        try { pc?.dispose() } catch (_: Exception) {}
+        pc = null
         try { videoSource?.dispose(); audioSource?.dispose() } catch (_: Exception) {}
+        try { surfaceHelper?.dispose() } catch (_: Exception) {}
         try { remoteView.release(); localView.release() } catch (_: Exception) {}
         try { factory?.dispose() } catch (_: Exception) {}
         try { eglBase?.release() } catch (_: Exception) {}
@@ -443,6 +509,12 @@ class VideoCallActivity : Activity() {
             val am = getSystemService(AudioManager::class.java)
             am?.mode = AudioManager.MODE_NORMAL; am?.isSpeakerphoneOn = false
         } catch (_: Exception) {}
+    }
+
+    override fun onDestroy() {
+        ended = true
+        releaseAll()
+        CallNotifier.clear(this)
         super.onDestroy()
     }
 

@@ -56,11 +56,6 @@ object Remote {
                     statusAsked = true
                     Locator.current(c, 30_000) { loc -> Thread { Tracker.publish(c, loc, sos = false) }.start() }
                 }
-                "call" -> {
-                    Wake.hold(c, 60_000L)
-                    Store.setLastAction(c, "📹 Appel vidéo reçu à " + hour())
-                    Handler(Looper.getMainLooper()).post { VideoCallActivity.ring(c) }
-                }
                 "status" -> statusAsked = true
                 "contact_add" -> {
                     val number = cmd.optString("number")

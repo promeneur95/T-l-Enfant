@@ -2,8 +2,12 @@ package fr.promeneur.telenfant
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.text.InputType
@@ -254,6 +258,36 @@ class AdminActivity : Activity() {
             Store.resetBlocked(this); refresh()
         }, full())
 
+        section(root, "🌐 Filtrage web")
+        root.addView(Ui.text(this, "Impose un DNS filtrant que l'enfant ne peut pas désactiver : bloque les sites adultes et dangereux dans toutes les applis. Pour autoriser ou bloquer des sites précis, crée un compte NextDNS et colle son adresse (ex. abcdef.dns.nextdns.io) ; les listes (autorisés / bloqués) se gèrent sur nextdns.io.", 13f, Ui.GREY), full())
+        val dnsF = EditText(this).apply {
+            hint = "Adresse du DNS filtrant (DoT)"
+            textSize = 16f
+            setText(Store.webDnsHost(this@AdminActivity))
+        }
+        root.addView(dnsF, full())
+        val dnsRow = Ui.horizontal(this)
+        dnsRow.addView(Ui.button(this, "Cloudflare Familles", Ui.GREY, 13f) { dnsF.setText("family.cloudflare-dns.com") },
+            LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginEnd = Ui.dp(this@AdminActivity, 4) })
+        dnsRow.addView(Ui.button(this, "CleanBrowsing Famille", Ui.GREY, 13f) { dnsF.setText("family-filter-dns.cleanbrowsing.org") },
+            LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        root.addView(dnsRow, full())
+        root.addView(Ui.button(this, "Activer le filtrage web", Ui.GREEN) {
+            val host = dnsF.text.toString().trim()
+            if (host.isEmpty()) { toast("Choisissez un fournisseur ou collez une adresse"); return@button }
+            Store.setWebDnsHost(this, host)
+            toast(Policy.applyWebFilter(this, host))
+        }, full())
+        root.addView(Ui.button(this, "Désactiver le filtrage web", Ui.GREY) {
+            Store.setWebDnsHost(this, "")
+            dnsF.setText("")
+            toast(Policy.applyWebFilter(this, ""))
+        }, full())
+
+        section(root, "🧹 Retirer une appli")
+        root.addView(Ui.button(this, "Retirer une appli installée (ex. Qustodio)", Ui.BLUE) { removeAppDialog() }, full())
+        root.addView(Ui.text(this, "Le bridage interdit normalement toute désinstallation. Ce bouton retire une appli choisie sans défaire le bridage. Si elle résiste (administrateur de l'appareil), « Désactiver » la neutralise.", 13f, Ui.GREY), full())
+
         section(root, "⛔ Zone sensible")
         root.addView(Ui.button(this, "Désactiver définitivement le bridage", Ui.RED) { confirmRelease() }, full())
         root.addView(Ui.space(this, 12))
@@ -267,6 +301,63 @@ class AdminActivity : Activity() {
         // Parent présent : on sort du kiosque (sélecteurs de fichiers, Réglages…). L'accueil le remet en place.
         leaveKiosk()
         refresh()
+        ensureUninstallReceiver()
+    }
+
+    private var uninstallReg = false
+    private val uninstallReceiver = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            when (i.getIntExtra(android.content.pm.PackageInstaller.EXTRA_STATUS, -1)) {
+                android.content.pm.PackageInstaller.STATUS_PENDING_USER_ACTION -> {
+                    @Suppress("DEPRECATION")
+                    val confirm = i.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
+                    try { startActivity(confirm?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Exception) {}
+                }
+                android.content.pm.PackageInstaller.STATUS_SUCCESS -> {
+                    toast("Appli désinstallée"); Policy.apply(this@AdminActivity); refresh()
+                }
+                else -> {
+                    val msg = i.getStringExtra(android.content.pm.PackageInstaller.EXTRA_STATUS_MESSAGE)
+                    toast("Désinstallation impossible : ${msg ?: "refusée"}. Essayez « Désactiver ».")
+                    Policy.apply(this@AdminActivity)
+                }
+            }
+        }
+    }
+
+    private fun ensureUninstallReceiver() {
+        if (uninstallReg) return
+        val f = IntentFilter(Policy.UNINSTALL_ACTION)
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(uninstallReceiver, f, Context.RECEIVER_NOT_EXPORTED)
+        else @Suppress("UnspecifiedRegisterReceiverFlag") registerReceiver(uninstallReceiver, f)
+        uninstallReg = true
+    }
+
+    /** Liste les applis installées (hors système) et propose de les retirer. */
+    private fun removeAppDialog() {
+        val pm = packageManager
+        val apps = pm.getInstalledApplications(0)
+            .filter { it.packageName != packageName && (it.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) == 0 }
+            .map { it.packageName to pm.getApplicationLabel(it).toString() }
+            .sortedBy { it.second.lowercase() }
+        if (apps.isEmpty()) { toast("Aucune appli installée à retirer"); return }
+        AlertDialog.Builder(this)
+            .setTitle("Retirer une appli")
+            .setItems(apps.map { "${it.second}\n${it.first}" }.toTypedArray()) { _, i -> confirmRemoveApp(apps[i].first, apps[i].second) }
+            .setNegativeButton("Annuler", null)
+            .show()
+    }
+
+    private fun confirmRemoveApp(pkg: String, label: String) {
+        AlertDialog.Builder(this)
+            .setTitle(label)
+            .setMessage("« Désinstaller » supprime l'appli. Si elle est protégée (administrateur de l'appareil, code parent), « Désactiver » la neutralise sans la supprimer.")
+            .setPositiveButton("Désinstaller") { _, _ -> Policy.uninstall(this, pkg); toast("Désinstallation de $label…") }
+            .setNeutralButton("Désactiver") { _, _ ->
+                toast(if (Policy.setHidden(this, pkg, true)) "$label désactivée" else "Désactivation impossible (administrateur de l'appareil ?)")
+            }
+            .setNegativeButton("Annuler", null)
+            .show()
     }
 
     private fun leaveKiosk() {
@@ -295,6 +386,7 @@ class AdminActivity : Activity() {
     }
 
     override fun onDestroy() {
+        if (uninstallReg) { try { unregisterReceiver(uninstallReceiver) } catch (_: Exception) {}; uninstallReg = false }
         ScreenOff.release(this)
         super.onDestroy()
     }

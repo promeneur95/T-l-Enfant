@@ -153,7 +153,6 @@ class ParentControlActivity : Activity() {
             android.Manifest.permission.SEND_SMS,
         ).filter { checkSelfPermission(it) != android.content.pm.PackageManager.PERMISSION_GRANTED }
         if (need.isNotEmpty()) { requestPermissions(need.toTypedArray(), 43); return }
-        Thread { try { Remote.send(code(), JSONObject().put("cmd", "call")) } catch (_: Exception) {} }.start()
         try {
             startActivity(Intent(this, VideoCallActivity::class.java).putExtra(VideoCallActivity.EXTRA_MODE, VideoCallActivity.MODE_CALLER))
         } catch (_: Exception) { toast("Appel impossible") }

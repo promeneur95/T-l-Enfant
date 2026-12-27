@@ -1,6 +1,7 @@
 package fr.promeneur.telenfant
 
 import android.Manifest
+import android.app.PendingIntent
 import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
 import android.content.Context
@@ -96,6 +97,24 @@ object Policy {
         // Appli téléphone et SMS par défaut
         if (Build.VERSION.SDK_INT >= 34) safe("dialer") { d.setDefaultDialerApplication(pkg) }
         safe("sms") { d.setDefaultSmsApplication(a, pkg) }
+
+        // Filtrage web : DNS filtrant forcé, non désactivable par l'enfant
+        val dns = Store.webDnsHost(c)
+        if (dns.isNotBlank()) safe("dns") { d.setGlobalPrivateDnsModeSpecifiedHost(a, dns) }
+    }
+
+    /** Active (ou retire, host vide) le DNS filtrant forcé ; renvoie un message pour le parent. */
+    fun applyWebFilter(c: Context, host: String): String {
+        if (!isOwner(c)) return "Propriétaire de l'appareil requis"
+        val d = dpm(c); val a = admin(c)
+        return try {
+            if (host.isBlank()) { d.setGlobalPrivateDnsModeOpportunistic(a); "Filtrage web désactivé" }
+            else when (d.setGlobalPrivateDnsModeSpecifiedHost(a, host)) {
+                DevicePolicyManager.PRIVATE_DNS_SET_NO_ERROR -> "Filtrage web activé"
+                DevicePolicyManager.PRIVATE_DNS_SET_ERROR_HOST_NOT_SERVING -> "Ce serveur DNS ne répond pas : vérifiez l'adresse."
+                else -> "Échec de l'activation du filtrage."
+            }
+        } catch (e: Exception) { "Adresse DNS invalide : ${e.message ?: e.javaClass.simpleName}" }
     }
 
     /** Applis ouvertes exceptionnellement par le parent (Réglages, Play Store…) pendant la pause du kiosque. */
@@ -142,7 +161,39 @@ object Policy {
         safe("home") { d.clearPackagePersistentPreferredActivities(a, pkg) }
         safe("locktask") { d.setLockTaskPackages(a, arrayOf()) }
         safe("keyguard") { d.setKeyguardDisabled(a, false) }
+        safe("dns") { d.setGlobalPrivateDnsModeOpportunistic(a) }
         @Suppress("DEPRECATION")
         safe("owner") { d.clearDeviceOwnerApp(pkg) }
+    }
+
+    // ---------- Retrait d'une autre appli (ex. une appli concurrente installée par erreur) ----------
+    const val UNINSTALL_ACTION = "fr.promeneur.telenfant.UNINSTALL"
+
+    /** Lève ou remet le verrou « désinstallation interdite » (propriétaire de l'appareil uniquement). */
+    fun allowUninstall(c: Context, allow: Boolean) {
+        if (!isOwner(c)) return
+        safe("restriction-uninstall") {
+            if (allow) dpm(c).clearUserRestriction(admin(c), UserManager.DISALLOW_UNINSTALL_APPS)
+            else dpm(c).addUserRestriction(admin(c), UserManager.DISALLOW_UNINSTALL_APPS)
+        }
+    }
+
+    /** Désinstalle une appli en silence (le propriétaire de l'appareil passe outre le verrou). Résultat via [UNINSTALL_ACTION]. */
+    fun uninstall(c: Context, pkg: String) {
+        allowUninstall(c, true)
+        try {
+            val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+                (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
+            val sender = PendingIntent.getBroadcast(
+                c, pkg.hashCode(), Intent(UNINSTALL_ACTION).setPackage(c.packageName), flags
+            )
+            c.packageManager.packageInstaller.uninstall(pkg, sender.intentSender)
+        } catch (e: Exception) { Log.w(TAG, "uninstall $pkg : ${e.message}") }
+    }
+
+    /** Neutralise une appli sans la supprimer (secours si elle résiste en tant qu'administrateur). */
+    fun setHidden(c: Context, pkg: String, hidden: Boolean): Boolean {
+        if (!isOwner(c)) return false
+        return try { dpm(c).setApplicationHidden(admin(c), pkg, hidden) } catch (_: Exception) { false }
     }
 }
