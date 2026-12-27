@@ -25,6 +25,10 @@ secret ; la clé de signature est chiffrée (`app/release.jks.enc`), son mot de 
   (ex. position, `#sonne`, `#diag` diagnostic réseau) avec mémo des commandes dans l'appli des parents.
 - Déc. 2026 : relais de données entre téléphones (positions, état, sonneries MP3) par son **n8n** au lieu de
   ntfy.sh ; les SMS restent pour « Faire sonner » (action immédiate).
+- Déc. 2026 : moins de fausses alertes de zone. Positions à plus de 100 m de précision ignorées ; un changement de
+  zone n'est annoncé qu'après de nouveaux relevés concordants (1 pour une arrivée, 2 pour un départ, à une minute
+  d'écart). Le téléphone de l'enfant décide seul et transmet la zone confirmée (`z`) ; le parent ne la recalcule plus.
+  Règles dans `ZoneLogic.kt` (sans dépendance Android).
 
 ## Contexte (projet personnel)
 

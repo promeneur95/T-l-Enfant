@@ -125,12 +125,18 @@ class ParentJob : JobService() {
 
             // Zones
             points.filter { it.has("lat") }.maxByOrNull { it.optLong("t") }?.let { pos ->
-                val here = ParentStore.zones(c).firstOrNull { z ->
-                    val d = FloatArray(1)
-                    Location.distanceBetween(pos.optDouble("lat"), pos.optDouble("lon"), z.lat, z.lon, d)
-                    d[0] <= z.radius + minOf(pos.optDouble("acc", 0.0), 100.0)
-                }?.name ?: ""
                 val before = ParentStore.get(c, "zone")
+                // Zone vérifiée par le téléphone de l'enfant ; sinon (ancienne version) calcul prudent ici
+                val stale = pos.optLong("t") - pos.optLong("lt", pos.optLong("t")) > 5 * 60_000L
+                val here = when {
+                    pos.has("z") -> pos.optString("z")
+                    stale -> before
+                    else -> ZoneLogic.decide(before, ParentStore.zones(c).map { z ->
+                        val d = FloatArray(1)
+                        Location.distanceBetween(pos.optDouble("lat"), pos.optDouble("lon"), z.lat, z.lon, d)
+                        ZoneLogic.Near(z.name, d[0], z.radius)
+                    }, pos.optDouble("acc", 0.0).toFloat()) ?: before
+                }
                 if (here != before && pos.optLong("t") > ParentStore.getLong(c, "zone_t")) {
                     ParentStore.put(c, "zone", here)
                     ParentStore.putLong(c, "zone_t", pos.optLong("t"))
